@@ -1,0 +1,16 @@
+# Live Engine Judge pair and group ranking
+
+The NTWRK service at develop commit `962dad47ce67ede606efc89339caf6309275263b` ran two isolated New York scenarios on disposable PostgreSQL. Each scenario used 12 synthetic adults, signed onboarding, seed 1, and the normal service matching tick. The fixture set pair and group Top K to 2 and reduced the soft score floors so both planned candidates could reach ranking. It retained the built-in pair filters. The service used a separate deterministic Review Judge that held every proposal. No opportunity messages were sent.
+
+| Scenario | Candidates scored | Scores | Stored selection | Billed requests |
+| --- | ---: | --- | --- | ---: |
+| Pairs | 2 | 0.477671, 0.477671 | One eligible two-member proposal | 2 |
+| Circles | 2 | 0.508149, 0.444753 | The higher-scoring six-member proposal | 2 |
+
+All four Surplus Intelligence `gpt-6-luna` requests returned HTTP 200. The `ntwrk` cost ledger has one `engine_judge` receipt per request. Total provider cost was USD 0.000488. The run recorded zero retries, fallbacks, completion-budget regrows or parse failures. It used a 45-second timeout, a 50-second deadline, two attempts per scenario and a four-attempt and USD 0.01 shared stop. Requests excluded the synthetic full names, phone numbers and a private marker. The stored rationales and staff previews excluded the private marker and phone numbers. Both persisted opportunities were linked to their matching runs.
+
+The model tied the two pairs in this live sample. The controlled pair-ranking test showed a different persisted selection when only loopback model scores changed.
+
+A separate credential-free control used the same matching service and a 12-member professional Intro cohort. With clean inputs, all three eligible pairs reached the recommender transport. Changing one member's private domain rung and sending four signed pitch cues for another produced `league_gap_uncompensated` and `vampire_quarantine` in the serving snapshot. The unchanged pair still reached the transport and persisted in the shortlist. Neither excluded pair reached the transport. The control used an in-process response, and sent zero opportunity messages. The v8 Review Judge fixture is a different stage and recorded exact `league_mismatch` and `vampire_extraction` holds. Three separate Postgres checks passed for engine spend, requests, UTC rollover and a charge in flight.
+
+The operator command was `node --import tsx --conditions=eliza-source <private-fixture>/qualify.mjs --live` with an unused loopback Postgres port and a disposable cluster. The preflight used the same command without `--live`, which replaces the Surplus transport with a fixed synthetic HTTP 503. To replay the controls, reuse the [controlled ranking fixture](https://github.com/eliza-research/thenetwork/pull/1016) and exercise the [pre-model filters](https://github.com/eliza-research/thenetwork/blob/962dad47ce67ede606efc89339caf6309275263b/packages/engine/src/filters.ts#L320) through a separate matching tick. The four requests describe these fixtures. They do not estimate an error rate. The service, fixture configuration and evidence capture are hand-written. The hard decisions use the checked-in generated predicates.
