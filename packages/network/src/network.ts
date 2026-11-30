@@ -12458,9 +12458,19 @@ export class ConsentNetwork implements NetworkUnderTest {
     }
     const city: CityId = this.opts.city ?? "nyc";
     const tz = o.meetingTimeZone ?? this.cityTz();
+    const when = whenPhrase(o.meetingAt, tz);
+    const askForSpot = () => {
+      this.send(m, this.copy.topOneVenueSuggestion("", "", when, { exhausted: true }), { type: "scheduling", proposalId: o.id }, "reply", { about: going });
+      m.awaiting = { kind: "booked", oppId: o.id, at: now };
+      return true;
+    };
+    const oldVenueId = o.venueId;
+    if (this.venueRuntimeCtx.venueCatalog === null) {
+      if (oldVenueId) this.venues.recordRejection(m.id, oldVenueId);
+      return askForSpot();
+    }
     const pool = this.venuePoolForCity(city);
     const mode: "date" | "group" | "solo" | "professional" = isBusinessDomain(this.app.id) ? "professional" : going.length >= 3 ? "group" : "date";
-    const oldVenueId = o.venueId;
     let state = o.venueSuggestion;
     if (!state) {
       state = this.initTopOneSuggestionForBooked(
@@ -12500,7 +12510,6 @@ export class ConsentNetwork implements NetworkUnderTest {
     const pivoted = this.pivotVenueSuggestion({ ...state, candidates }, body, derivedOpts);
     o.venueSuggestion = pivoted.state;
     if (oldVenueId) this.venues.recordRejection(m.id, oldVenueId);
-    const when = whenPhrase(o.meetingAt, tz);
     if (pivoted.state.action === "propose_next" && pivoted.state.current) {
       const next = pivoted.state.current.venue;
       o.venueId = next.id;
@@ -12535,9 +12544,7 @@ export class ConsentNetwork implements NetworkUnderTest {
       return true;
     }
     this.ctx.log("venue_pivot_exhausted", { oppId: o.id, memberId: m.id, reason: pivoted.reason, pivotsUsed: pivoted.state.pivotsUsed });
-    this.send(m, this.copy.topOneVenueSuggestion("", "", when, { exhausted: true }), { type: "scheduling", proposalId: o.id }, "reply", { about: going });
-    m.awaiting = { kind: "booked", oppId: o.id, at: now };
-    return true;
+    return askForSpot();
   }
 
   private handleMeetupVenueDisruption(

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { DAY, HOUR, MINUTE, SimClock, seedVenuesForCity, type VenueRecord } from "@thenetwork/core";
 import type { SendRequest } from "../../blooio/src/types.ts";
 import { serveHttp, type HttpServer } from "../../core/src/runtime/http.ts";
@@ -15,7 +15,8 @@ test.skipIf(!pgAvailable).each([
   { outcome: "changes the booked place and sends only a neutral peer notice", replace: true, text: "Can we go somewhere else? I am strictly sober and only eat halal food." },
   { outcome: "changes the booked place after a direct meeting question", replace: true, text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
   { outcome: "remembers the rejected venue after asking for a place or pause", replace: false, text: "Can we go somewhere else? This place is too expensive." },
-  { outcome: "skips a quarantined candidate on a second signed objection", replace: true, recheck: true, text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
+  { outcome: "skips a quarantined candidate on a second signed objection", replace: true, recheck: "quarantine", text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
+  { outcome: "can retry the second signed objection after a failed catalog read", replace: true, recheck: "outage", text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
 ])("a private venue objection $outcome", async ({ replace, recheck, text }) => {
   const url = await migratedDb("venue_private_swap");
   const clock = new SimClock(Date.UTC(2026, 10, 16, 19));
@@ -118,18 +119,38 @@ test.skipIf(!pgAvailable).each([
       "Quick tweak for Saturday 10 AM: let's do Garden Cafe (Williamsburg) instead. Still works for you?",
     ]);
     if (second && third) {
-      expect(saved?.opps.find(opp => opp.id === oppId)?.venueSuggestion?.backup?.venue.id).toBe(second.id);
-      expect((await rt.meetup.updateVenueStatus(second.id, "suspect_closed"))?.venue.status).toBe("suspect_closed");
+      const suggestion = saved?.opps.find(opp => opp.id === oppId)?.venueSuggestion;
+      expect(suggestion?.backup?.venue.id).toBe(second.id);
+      const followup = "Can we go somewhere else? It is too crowded there.";
+      if (recheck === "quarantine") {
+        expect((await rt.meetup.updateVenueStatus(second.id, "suspect_closed"))?.venue.status).toBe("suspect_closed");
+      } else {
+        const unavailable = vi.spyOn(rt.meetup, "venueCatalogSnapshot").mockRejectedValue(new Error("Synthetic catalog read failure"));
+        clock.advance(MINUTE);
+        const beforeOutage = sends.length;
+        try {
+          expect(await signedObjection("synthetic-private-venue-objection-during-outage", followup)).toMatchObject({
+            outcome: "handled", replies: [expect.stringContaining("name a public spot you like nearby, or try again next week")],
+          });
+        } finally { unavailable.mockRestore(); }
+        expect(sends.slice(beforeOutage).filter(send => send.to === peer)).toEqual([]);
+        const unchanged = await rt.pg.load();
+        expect(unchanged?.opps.find(opp => opp.id === oppId)).toMatchObject({ stage: "scheduled", meetingAt, venueId: replacement.id });
+        expect(unchanged?.opps.find(opp => opp.id === oppId)?.venueSuggestion).toEqual(suggestion);
+        expect(unchanged?.meetups?.meetups.find(meetup => meetup.meetupId === oppId)?.activeVenueId).toBe(replacement.id);
+        expect(unchanged?.venues?.rejected.find(([memberId]) => memberId === ids[0])?.[1]).toContain(replacement.id);
+      }
+      const expected = recheck === "quarantine" ? third : second;
       clock.advance(MINUTE);
       const beforeSecond = sends.length;
-      expect(await signedObjection("synthetic-private-venue-objection-after-quarantine", "Can we go somewhere else? It is too crowded there."))
-        .toMatchObject({ outcome: "handled", replies: [expect.stringContaining("Spare Cafe")] });
+      expect(await signedObjection("synthetic-private-venue-objection-after-recheck", followup))
+        .toMatchObject({ outcome: "handled", replies: [expect.stringContaining(expected.name)] });
       await rt.deliver();
       const rebooked = await rt.pg.load();
-      expect(rebooked?.opps.find(opp => opp.id === oppId)).toMatchObject({ stage: "scheduled", meetingAt, venueId: third.id });
-      expect(rebooked?.meetups?.meetups.find(meetup => meetup.meetupId === oppId)?.activeVenueId).toBe(third.id);
+      expect(rebooked?.opps.find(opp => opp.id === oppId)).toMatchObject({ stage: "scheduled", meetingAt, venueId: expected.id });
+      expect(rebooked?.meetups?.meetups.find(meetup => meetup.meetupId === oppId)?.activeVenueId).toBe(expected.id);
       expect(sends.slice(beforeSecond).filter(send => send.to === peer).map(send => send.text)).toEqual([
-        "Quick tweak for Saturday 10 AM: let's do Spare Cafe (Williamsburg) instead. Still works for you?",
+        "Quick tweak for Saturday 10 AM: let's do " + expected.name + " (Williamsburg) instead. Still works for you?",
       ]);
     }
   } finally {

@@ -8,6 +8,12 @@ records as the day-of backup path. An explicit unusable catalog entry
 disqualifies the candidate. An unlisted venue can still use its active
 fallback record.
 
+A failed catalog read leaves venue eligibility unknown. The requester gets
+the existing prompt to name a public spot or pause. The service records the
+objection and holds the current booking, pending candidates, and pivot count.
+It sends no peer update. A later objection can retry after a successful read.
+Known unusable candidates stay excluded for the rest of that suggestion round.
+
 ## Signed regression
 
 The fixture used two synthetic members, a fixed clock, seed 1, signed
@@ -20,7 +26,14 @@ requests.
 | `129b47b5` with the new test fixture | The first objection booked Garden Cafe. PostgreSQL then marked the next candidate, Next Cafe, `suspect_closed`. The second objection offered Next Cafe. |
 | `7b73dab8` | The second objection chose Spare Cafe. Both stored venue IDs moved to Spare Cafe. The meeting time stayed fixed. The peer received one neutral update with the new place and time. The objection stayed private. |
 
-All 51 cases passed across the six venue, dispatch, and coordination test
+The outage fixture makes the catalog read fail during the second objection.
+At `68903b492` the request kept the booking but advanced its pivot count from
+one to two, cleared its candidate list, and saved the pause state. The fix
+preserved the exact saved suggestions and recorded the Garden Cafe objection
+without notifying the peer. The same objection after a successful read
+selected Next Cafe, with the original time and one neutral peer update.
+
+All 52 cases passed across the six venue, dispatch, and coordination test
 files below, with zero skips. A fresh snapshot check matched all 284 generated
 TypeScript and VibeLang artifacts.
 
