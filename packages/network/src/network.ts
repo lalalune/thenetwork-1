@@ -11806,7 +11806,7 @@ export class ConsentNetwork implements NetworkUnderTest {
     const self = this;
     return {
       get venues() { return self.venues; },
-      backupVenueForPivot: id => this.backupVenueForPivot(id),
+      backupVenueForPivot: id => this.venueForPivot(id),
       get ratesPhotos() { return self.ratesPhotos; },
       party: (meetupId, id) => {
         const m = this.members.get(id);
@@ -12070,7 +12070,7 @@ export class ConsentNetwork implements NetworkUnderTest {
       ?? (this.venueRuntimeCtx.venues?.length ? this.venueRuntimeCtx.venues : undefined)
       ?? (liveVenues.length ? liveVenues : ALL_SEED_VENUES);
     const backupId = opp.backupVenueId;
-    const backup = backupId ? this.backupVenueForPivot(backupId, pool.find(v => v.id === backupId)) : undefined;
+    const backup = backupId ? this.venueForPivot(backupId, pool.find(v => v.id === backupId)) : undefined;
     const hasVerifiedBackup = Boolean(backup && backup.status === "active");
     const shouldPivot = evaluateBackupPivotV2(
       reportedClosed,
@@ -12091,7 +12091,7 @@ export class ConsentNetwork implements NetworkUnderTest {
     return { shouldPivot, shouldQuarantine, ...(shouldPivot && backup ? { backupVenue: backup } : {}) };
   }
 
-  private backupVenueForPivot(venueId: string, fallback?: VenueRecord): VenueRecord | undefined {
+  private venueForPivot(venueId: string, fallback?: VenueRecord): VenueRecord | undefined {
     const catalog = this.venueRuntimeCtx.venueCatalog;
     if (catalog === null) return undefined;
     const current = catalog?.get(venueId);
@@ -12496,7 +12496,8 @@ export class ConsentNetwork implements NetworkUnderTest {
       ...(reason === "price" && state.current ? { maxPriceTier: Math.max(0, state.current.venue.priceTier - 1) } : {}),
       ...(preferNeighborhood ? { preferNeighborhood, city } : {}),
     };
-    const pivoted = this.pivotVenueSuggestion(state, body, derivedOpts);
+    const candidates = state.candidates.filter(({ venue }) => this.venueForPivot(venue.id, venue)?.status === "active");
+    const pivoted = this.pivotVenueSuggestion({ ...state, candidates }, body, derivedOpts);
     o.venueSuggestion = pivoted.state;
     if (oldVenueId) this.venues.recordRejection(m.id, oldVenueId);
     const when = whenPhrase(o.meetingAt, tz);

@@ -15,7 +15,8 @@ test.skipIf(!pgAvailable).each([
   { outcome: "changes the booked place and sends only a neutral peer notice", replace: true, text: "Can we go somewhere else? I am strictly sober and only eat halal food." },
   { outcome: "changes the booked place after a direct meeting question", replace: true, text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
   { outcome: "remembers the rejected venue after asking for a place or pause", replace: false, text: "Can we go somewhere else? This place is too expensive." },
-])("a private venue objection $outcome", async ({ replace, text }) => {
+  { outcome: "skips a quarantined candidate on a second signed objection", replace: true, recheck: true, text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
+])("a private venue objection $outcome", async ({ replace, recheck, text }) => {
   const url = await migratedDb("venue_private_swap");
   const clock = new SimClock(Date.UTC(2026, 10, 16, 19));
   const app = APPS.friends;
@@ -72,6 +73,8 @@ test.skipIf(!pgAvailable).each([
       : { ...template, id: "fixture-original-cafe", name: "Original Cafe", priceTier: 0 });
     await rt.meetup.upsertVenue({ ...template, id: "fixture-corner-cafe", name: "Corner Cafe", halalFriendly: false });
     const replacement = await rt.meetup.upsertVenue(template);
+    const second = recheck ? await rt.meetup.upsertVenue({ ...template, id: "fixture-next-cafe", name: "Next Cafe" }) : undefined;
+    const third = recheck ? await rt.meetup.upsertVenue({ ...template, id: "fixture-spare-cafe", name: "Spare Cafe" }) : undefined;
     booking.venueId = original.id;
     booking.venue = original.name;
     booking.venueArea = original.neighborhood;
@@ -85,13 +88,16 @@ test.skipIf(!pgAvailable).each([
     }).current?.venue.id);
     if (!replace) expect(await futurePick()).toBe(original.id);
 
+    const origin = http.url;
+    async function signedObjection(messageId: string, text: string) {
+      const body = JSON.stringify({ messageId, channel: "blooio", from, to: null, transport: "imessage", receivedAt: clock.now(), app: app.id, text } satisfies TurnRequest);
+      const headers = await svcSign(key, { method: "POST", path: TURN_PATH, body, id: messageId, nowS: Math.floor(clock.now() / 1000) });
+      const response = await fetch(new URL(TURN_PATH, origin), { method: "POST", headers, body });
+      expect(response.status).toBe(200);
+      return response.json();
+    }
     const sentBefore = sends.length;
-    const messageId = "synthetic-private-venue-objection";
-    const body = JSON.stringify({ messageId, channel: "blooio", from, to: null, transport: "imessage", receivedAt: clock.now(), app: app.id, text } satisfies TurnRequest);
-    const headers = await svcSign(key, { method: "POST", path: TURN_PATH, body, id: messageId, nowS: Math.floor(clock.now() / 1000) });
-    const response = await fetch(new URL(TURN_PATH, http.url), { method: "POST", headers, body });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
+    expect(await signedObjection("synthetic-private-venue-objection", text)).toMatchObject({
       outcome: "handled",
       replies: [expect.stringContaining(replace ? replacement.name : "name a public spot you like nearby, or try again next week")],
     });
@@ -111,6 +117,21 @@ test.skipIf(!pgAvailable).each([
     expect(sends.slice(sentBefore).filter(send => send.to === peer).map(send => send.text)).toEqual([
       "Quick tweak for Saturday 10 AM: let's do Garden Cafe (Williamsburg) instead. Still works for you?",
     ]);
+    if (second && third) {
+      expect(saved?.opps.find(opp => opp.id === oppId)?.venueSuggestion?.backup?.venue.id).toBe(second.id);
+      expect((await rt.meetup.updateVenueStatus(second.id, "suspect_closed"))?.venue.status).toBe("suspect_closed");
+      clock.advance(MINUTE);
+      const beforeSecond = sends.length;
+      expect(await signedObjection("synthetic-private-venue-objection-after-quarantine", "Can we go somewhere else? It is too crowded there."))
+        .toMatchObject({ outcome: "handled", replies: [expect.stringContaining("Spare Cafe")] });
+      await rt.deliver();
+      const rebooked = await rt.pg.load();
+      expect(rebooked?.opps.find(opp => opp.id === oppId)).toMatchObject({ stage: "scheduled", meetingAt, venueId: third.id });
+      expect(rebooked?.meetups?.meetups.find(meetup => meetup.meetupId === oppId)?.activeVenueId).toBe(third.id);
+      expect(sends.slice(beforeSecond).filter(send => send.to === peer).map(send => send.text)).toEqual([
+        "Quick tweak for Saturday 10 AM: let's do Spare Cafe (Williamsburg) instead. Still works for you?",
+      ]);
+    }
   } finally {
     await http?.stop(true);
     await service.close();
