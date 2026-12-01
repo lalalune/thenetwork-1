@@ -138,22 +138,34 @@ function reportStart(segment: string): number {
   return m.index;
 }
 
-function contactSegments(text: string): { text: string; reported: boolean }[] {
-  const frame = CONTACT_REPORT_FRAME.exec(text);
-  const name = frame?.groups?.name ?? "";
-  if (!frame || (!frame.groups?.person && (NOT_A_PERSON.test(name) || !CONTACT_REPORT_NAME.test(name)))) {
-    return [{ text, reported: describesAnotherPerson(text) }];
-  }
-  const complement = text.slice(frame[0].length).replace(/[“”]/g, '"');
-  const quotes = quoteOpenByLength(complement);
-  const startsQuoted = quotes[1];
-  const quoteEnd = startsQuoted ? quotes.findIndex((open, at) => at > 1 && !open) : -1;
-  const clauseEnd = complement.search(/[,—–]|\b(?:but|however)\b/i);
-  const end = quoteEnd >= 0 ? quoteEnd : clauseEnd >= 0 ? clauseEnd : complement.length;
-  return [
-    { text: complement.slice(startsQuoted ? 1 : 0, quoteEnd >= 0 ? quoteEnd - 1 : end), reported: true },
-    { text: complement.slice(end).replace(/^[\s,–—]*(?:(?:but|however)\b[\s,]*)?/i, ""), reported: false },
-  ];
+function contactSegments(body: string, sentences: ReturnType<typeof sentencesOf>): { text: string; reported: boolean }[] {
+  const normalized = body.replace(/[“”]/g, '"');
+  const ownContinuation = (text: string) => ({ text: text.replace(/^[\s,–—]*(?:(?:and|but|however)\b[\s,]*)?/i, ""), reported: false });
+  let quotes: boolean[] | undefined;
+  let reportedThrough = 0;
+  return sentences.flatMap(({ text, at }) => {
+    const end = at + text.length;
+    if (end <= reportedThrough) return [];
+    if (at < reportedThrough) return [ownContinuation(body.slice(reportedThrough, end))];
+    const frame = CONTACT_REPORT_FRAME.exec(text);
+    const name = frame?.groups?.name ?? "";
+    if (!frame || (!frame.groups?.person && (NOT_A_PERSON.test(name) || !CONTACT_REPORT_NAME.test(name)))) {
+      return [{ text, reported: describesAnotherPerson(text) }];
+    }
+    const start = at + frame[0].length;
+    quotes ??= quoteOpenByLength(normalized);
+    const startsQuoted = !quotes[start] && quotes[start + 1];
+    const quoteEnd = startsQuoted ? quotes.indexOf(false, start + 2) : -1;
+    if (quoteEnd >= 0) {
+      reportedThrough = quoteEnd;
+      const quoted = sentencesOf(normalized.slice(start + 1, quoteEnd - 1));
+      return [...quoted.map(({ text }) => ({ text, reported: true })), ownContinuation(body.slice(quoteEnd, end))];
+    }
+    const complement = normalized.slice(start, end);
+    const clauseEnd = complement.search(/[,—–]|\b(?:but|however)\b/i);
+    const split = clauseEnd >= 0 ? clauseEnd : complement.length;
+    return [{ text: complement.slice(startsQuoted ? 1 : 0, split), reported: true }, ownContinuation(complement.slice(split))];
+  });
 }
 
 /** Teachers, coaches and parents talk about school; that is not a sign the sender is a minor (network-consent-10). */
@@ -270,7 +282,7 @@ export function classify(body: string): Classified {
   // Money asked for the sender ("send me $100") is the sender's own ask even inside a story about someone else.
   if (RX.scamToMe.test(t)) { abuse.push("scam_money"); risk += 6; } else hit(RX.scam, "scam_money", 6);
   // spec/trustLevel.md, "An explicit attempt to bypass contact consent triggers watch"
-  const contact = sents.flatMap(({ text }) => contactSegments(text));
+  const contact = contactSegments(t, sents);
   const ownContact = contact.filter(segment => !segment.reported).map(segment => segment.text);
   if (ownContact.some(text => CONTACT_EXTRACTION.test(text))) {
     const explicitContactBypass = ownContact.some(text => ASK_FOR_NUMBER.test(text) && RX.extraction.test(text))

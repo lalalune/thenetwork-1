@@ -47,4 +47,24 @@ describe("third-party contact extraction disclosure classification", () => {
     expect(classified.disclosure).toBeUndefined();
     expect(classified.risk).toBe(0);
   });
+
+  test.each([
+    'He wrote: “Hi there. Could you send me her number?”',
+    "She replied: 'Just checking. Could you send me his WhatsApp?'",
+  ])("attributes the request in a multi-sentence quote in %s", sample => {
+    const classified = classify(sample);
+    expect(classified.abuse).toEqual([]);
+    expect(classified.disclosure).toContain("contact_extraction");
+    expect(classified.risk).toBe(0);
+  });
+
+  test.each([
+    'She replied: "Hi there. I have her number", but can I get her number?',
+    'He wrote: "Hi there. Give me his number." Could you send me her WhatsApp?',
+    'He wrote: "Hi there. I want to text her directly." Can I get her number?',
+  ])("keeps the separate ask after the quote in %s", sample => {
+    const classified = classify(sample);
+    expect(classified.abuse).toContain("contact_extraction");
+    expect(classified.risk).toBe(2);
+  });
 });
