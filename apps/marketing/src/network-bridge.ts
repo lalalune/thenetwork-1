@@ -679,7 +679,7 @@ export class PgNetworkCoreBridge implements NetworkCoreBridge {
     const id = entry.id ?? `mkt-cost-${randomUUID()}`;
     const quantity = entry.quantity ?? 1;
     const unitCostUsd = entry.unitCostUsd ?? entry.costUsd;
-    const detail = JSON.stringify({ source: "apps/marketing", ...(entry.detail ?? {}) });
+    const detail = this.sql.json({ source: "apps/marketing", ...(entry.detail ?? {}) });
     try {
       await this.sql`
         insert into network.cost_ledger (
@@ -695,7 +695,7 @@ export class PgNetworkCoreBridge implements NetworkCoreBridge {
           ${unitCostUsd},
           ${entry.costUsd},
           ${entry.estimated ?? false},
-          ${detail}::jsonb
+          ${detail}
         )
         on conflict (id) do nothing
       `;
