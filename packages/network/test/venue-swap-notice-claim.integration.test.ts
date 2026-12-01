@@ -12,10 +12,14 @@ import { formatSilentPartnerVenueSwap } from "../src/copy.ts";
 import { Mini, type Spec } from "./mini.ts";
 
 test.skipIf(!pgAvailable).each([
-  { outcome: "changes the booked place and sends only a neutral peer notice", replace: true, text: "Can we go somewhere else? I am strictly sober and only eat halal food." },
-  { outcome: "changes the booked place after a direct meeting question", replace: true, text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
-  { outcome: "remembers the rejected venue after asking for a place or pause", replace: false, text: "Can we go somewhere else? This place is too expensive." },
-])("a private venue objection $outcome", async ({ replace, text }) => {
+  { outcome: "changes the booked place and sends only a neutral peer notice", result: "red_line", text: "Can we go somewhere else? I am strictly sober and only eat halal food." },
+  { outcome: "changes the booked place after a direct meeting question", result: "red_line", text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
+  { outcome: "remembers the rejected venue after asking for a place or pause", result: "exhausted", text: "Can we go somewhere else? This place is too expensive." },
+  { outcome: "ignores a negated distance complaint", result: "unchanged", text: "That venue is not too far." },
+  { outcome: "selects a quiet venue despite a negated distance complaint", result: "low_noise", text: "That venue is not too far but too loud." },
+])("a private venue objection $outcome", async ({ result, text }) => {
+  const replacing = result === "red_line" || result === "low_noise";
+  const noiseCase = result === "unchanged" || result === "low_noise";
   const url = await migratedDb("venue_private_swap");
   const clock = new SimClock(Date.UTC(2026, 10, 16, 19));
   const app = APPS.friends;
@@ -66,12 +70,17 @@ test.skipIf(!pgAvailable).each([
       allAges: true, isBarOnly: false, isAlcoholCentric: false, alcoholOptional: true, halalFriendly: true,
       lastVerifiedAt: clock.now(), hours: Array.from({ length: 7 }, (_, weekday) => ({ weekday, openMin: 0, closeMin: 1440 })),
     };
-    const original = await rt.meetup.upsertVenue(replace
+    const original = await rt.meetup.upsertVenue(result === "red_line"
       ? { ...template, id: "fixture-cocktail-room", name: "Cocktail Room", category: "cocktail_bar",
         allAges: false, ageMin: 21, isBarOnly: true, isAlcoholCentric: true, alcoholOptional: false, halalFriendly: false }
       : { ...template, id: "fixture-original-cafe", name: "Original Cafe", priceTier: 0 });
-    await rt.meetup.upsertVenue({ ...template, id: "fixture-corner-cafe", name: "Corner Cafe", halalFriendly: false });
-    const replacement = await rt.meetup.upsertVenue(template);
+    const other = await rt.meetup.upsertVenue({ ...template, id: "fixture-corner-cafe", name: "Corner Cafe", halalFriendly: false,
+      ...(noiseCase ? { noiseLevel: "loud" as const, yelpRating: 5, transitScore: 5, safetyScore: 10 } : {}) });
+    const replacement = await rt.meetup.upsertVenue(noiseCase ? { ...template, neighborhood: "Greenpoint", lat: 40.7304, lng: -73.9549, noiseLevel: "quiet", yelpRating: 3, transitScore: 4 } : template);
+    if (noiseCase) {
+      await rt.scoped(tx => tx`update platform.venues set status='closed_temporary' where city='nyc'
+        and id not in (${original.id}, ${other.id}, ${replacement.id})`);
+    }
     booking.venueId = original.id;
     booking.venue = original.name;
     booking.venueArea = original.neighborhood;
@@ -83,7 +92,13 @@ test.skipIf(!pgAvailable).each([
     const futurePick = () => rt.unitOfWork(net => net.proposeTopOneVenueFor(ids, meetingAt + DAY, {
       city: "nyc", venues: [original],
     }).current?.venue.id);
-    if (!replace) expect(await futurePick()).toBe(original.id);
+    if (!replacing) expect(await futurePick()).toBe(original.id);
+    if (noiseCase) {
+      const alternatives = await rt.readState(net => net.proposeTopOneVenueFor(ids, meetingAt, {
+        city: "nyc", venues: [other, replacement],
+      }).candidates.map(item => item.venue.id));
+      expect(alternatives).toEqual([other.id, replacement.id]);
+    }
 
     const sentBefore = sends.length;
     const messageId = "synthetic-private-venue-objection";
@@ -91,25 +106,31 @@ test.skipIf(!pgAvailable).each([
     const headers = await svcSign(key, { method: "POST", path: TURN_PATH, body, id: messageId, nowS: Math.floor(clock.now() / 1000) });
     const response = await fetch(new URL(TURN_PATH, http.url), { method: "POST", headers, body });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      outcome: "handled",
-      replies: [expect.stringContaining(replace ? replacement.name : "name a public spot you like nearby, or try again next week")],
-    });
+    const reply = await response.json();
+    expect(reply).toMatchObject({ outcome: result === "unchanged" ? "open" : "handled" });
+    if (replacing || result === "exhausted") {
+      expect(reply.replies).toEqual([expect.stringContaining(replacing ? replacement.name : "name a public spot you like nearby, or try again next week")]);
+    }
     await rt.deliver();
 
     const saved = await rt.pg.load();
-    if (!replace) {
+    if (!replacing) {
       expect(saved?.opps.find(opp => opp.id === oppId)).toMatchObject({ stage: "scheduled", meetingAt, venueId: original.id });
       expect(sends.slice(sentBefore).filter(send => send.to === peer)).toEqual([]);
-      expect(await futurePick()).toBeUndefined();
+      expect(await futurePick()).toBe(result === "unchanged" ? original.id : undefined);
       return;
     }
     expect(saved?.opps.find(opp => opp.id === oppId)).toMatchObject({ stage: "scheduled", meetingAt, venueId: replacement.id, venue: replacement.name });
     expect(saved?.meetups?.meetups.find(meetup => meetup.meetupId === oppId)?.activeVenueId).toBe(replacement.id);
-    expect(saved?.members.find(member => member.id === ids[0])?.learned.redLines).toEqual(expect.arrayContaining(["strict_sober", "halal"]));
+    if (result === "low_noise") {
+      expect(saved?.opps.find(opp => opp.id === oppId)?.venueSuggestion?.lastReason).toBe("wrong_vibe");
+    }
+    if (result === "red_line") {
+      expect(saved?.members.find(member => member.id === ids[0])?.learned.redLines).toEqual(expect.arrayContaining(["strict_sober", "halal"]));
+    }
     expect(saved?.members.find(member => member.id === ids[1])?.learned.redLines).toBeUndefined();
     expect(sends.slice(sentBefore).filter(send => send.to === peer).map(send => send.text)).toEqual([
-      "Quick tweak for Saturday 10 AM: let's do Garden Cafe (Williamsburg) instead. Still works for you?",
+      `Quick tweak for Saturday 10 AM: let's do Garden Cafe (${replacement.neighborhood}) instead. Still works for you?`,
     ]);
   } finally {
     await http?.stop(true);
