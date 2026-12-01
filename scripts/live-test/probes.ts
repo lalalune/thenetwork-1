@@ -23,7 +23,7 @@ import {
 } from "../../packages/core/src/llm.ts";
 import { rankVenuesForMatch, rerankTopVenuesWithLLM } from "../../packages/core/src/venues.ts";
 import { llmUnderstand } from "../../packages/network/src/extract.ts";
-import { MARKETING_CACHE_TEST_NAME, MARKETING_PAYOUT_TEST_NAMES } from "./manifest.ts";
+import { MARKETING_POSTGRES_RECEIPTS, type MarketingPostgresReceiptProbe } from "./manifest.ts";
 import { mcpProtocolMatrixProbe } from "./mcp-protocol.ts";
 import { photoScreenLiveProbe } from "./photo-screen.ts";
 import { checkTcpPort, localPostgresPort } from "./preflight.ts";
@@ -1250,10 +1250,9 @@ const readMarketingTestReport = Schema.decodeUnknownSync(Schema.fromJsonString(S
 
 async function marketingPostgresAcceptance(
   ctx: ProbeContext,
-  testNames: readonly string[],
-  scope: string,
-  details: Record<string, unknown>,
+  probeKey: MarketingPostgresReceiptProbe,
 ): Promise<ProbeResult> {
+  const { testNames, scope } = MARKETING_POSTGRES_RECEIPTS[probeKey];
   const port = localPostgresPort(ctx.env);
   if (port === undefined || !await checkTcpPort("127.0.0.1", port)) {
     return {
@@ -1284,11 +1283,14 @@ async function marketingPostgresAcceptance(
     const assertions = reports.find(report => report.name === resolve(ctx.cwd, testFile))?.assertionResults;
     const passedTitles = assertions?.filter(test => test.status === "passed").map(test => test.title) ?? [];
     const passed = passedTitles.length === testNames.length && testNames.every(name => passedTitles.includes(name));
+    const details = probeKey === "marketing_cache_acceptance"
+      ? { verifiedTest: MARKETING_POSTGRES_RECEIPTS[probeKey].testNames[0] }
+      : { verifiedTests: [...testNames] };
     return {
       status: passed ? "manual_pending" : "failed",
       summary: passed
         ? `The named Marketing HTTP and Postgres ${scope} passed. Record the staging evidence before sign-off.`
-        : `The named Marketing ${scope} did not pass (exit ${proc.exitCode}).`,
+        : `The named Marketing ${scope} did not pass (${passedTitles.length}/${testNames.length} passed, exit ${proc.exitCode}).`,
       command: proc.commandLine,
       exitCode: proc.exitCode,
       needsScriptReview: !passed,
@@ -1363,12 +1365,9 @@ export const PROBE_REGISTRY: Record<ProbeKey, ProbeHandler> = {
   staged_mcp_protocol_matrix: mcpProtocolMatrixProbe,
   chatgpt_connector_checklist: manualChecklistProbe,
   marketing_live_probe: marketingLiveProbe,
-  marketing_cache_acceptance: ctx => marketingPostgresAcceptance(
-    ctx, [MARKETING_CACHE_TEST_NAME], "cache test", { verifiedTest: MARKETING_CACHE_TEST_NAME },
-  ),
-  marketing_payout_acceptance: ctx => marketingPostgresAcceptance(
-    ctx, MARKETING_PAYOUT_TEST_NAMES, "city, proof, and payout tests", { verifiedTests: [...MARKETING_PAYOUT_TEST_NAMES] },
-  ),
+  marketing_cache_acceptance: ctx => marketingPostgresAcceptance(ctx, "marketing_cache_acceptance"),
+  marketing_apollo_acceptance: ctx => marketingPostgresAcceptance(ctx, "marketing_apollo_acceptance"),
+  marketing_payout_acceptance: ctx => marketingPostgresAcceptance(ctx, "marketing_payout_acceptance"),
   e2e_connector_probe: e2eConnectorProbe,
   security_suite_probe: securitySuiteProbe,
   manual_checklist_probe: manualChecklistProbe,

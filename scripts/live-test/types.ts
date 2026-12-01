@@ -30,6 +30,7 @@ export type ProbeKey =
   | "chatgpt_connector_checklist"
   | "marketing_live_probe"
   | "marketing_cache_acceptance"
+  | "marketing_apollo_acceptance"
   | "marketing_payout_acceptance"
   | "e2e_connector_probe"
   | "security_suite_probe"
@@ -49,6 +50,7 @@ export const PROBE_KEYS: readonly ProbeKey[] = [
   "chatgpt_connector_checklist",
   "marketing_live_probe",
   "marketing_cache_acceptance",
+  "marketing_apollo_acceptance",
   "marketing_payout_acceptance",
   "e2e_connector_probe",
   "security_suite_probe",

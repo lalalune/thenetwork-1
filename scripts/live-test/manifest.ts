@@ -32,6 +32,15 @@ const TWILIO = ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SERVIC
 
 export const MARKETING_CACHE_CASE_ID = "LT-MKT-05";
 export const MARKETING_CACHE_TEST_NAME = "LT-MKT-05 isolates preview, provider, and contact cache entries and routes four zero-token tasks";
+const MARKETING_APOLLO_CASE_ID = "LT-MKT-11";
+export const MARKETING_APOLLO_TEST_NAMES = [
+  "LT-MKT-11 HTTP reports configured Apollo limits (2, 3)",
+  "LT-MKT-11 HTTP reports configured Apollo limits (0, 0)",
+  "LT-MKT-11 HTTP reports configured Apollo limits (-1, 999999999999999999)",
+  "LT-MKT-11 concurrent Marketing servers share the two-credit Apollo limit",
+  "LT-MKT-11 charges company enrichment and preserves only uncertain holds across restart and rollover",
+  "LT-MKT-11 recovers a failed Core cost write from its settled Apollo receipt without another provider call",
+] as const;
 export const MARKETING_PAYOUT_CASE_ID = "LT-MKT-19";
 export const MARKETING_PAYOUT_TEST_NAMES = [
   "LT-MKT-19 checks city hiring, adult screening, FTC disclosure, and New York likeness release",
@@ -44,10 +53,16 @@ export const MARKETING_PAYOUT_TEST_NAMES = [
   "LT-MKT-19 an uncertain payout retains exposure across restart and UTC reset until verified readback",
 ] as const;
 
-export function isMarketingPostgresReceiptProbe(
-  key: ProbeKey,
-): key is "marketing_cache_acceptance" | "marketing_payout_acceptance" {
-  return key === "marketing_cache_acceptance" || key === "marketing_payout_acceptance";
+export const MARKETING_POSTGRES_RECEIPTS = {
+  marketing_cache_acceptance: { testNames: [MARKETING_CACHE_TEST_NAME], scope: "cache test" },
+  marketing_apollo_acceptance: { testNames: MARKETING_APOLLO_TEST_NAMES, scope: "Apollo credit tests" },
+  marketing_payout_acceptance: { testNames: MARKETING_PAYOUT_TEST_NAMES, scope: "city, proof, and payout tests" },
+} satisfies Partial<Record<ProbeKey, { testNames: readonly string[]; scope: string }>>;
+
+export type MarketingPostgresReceiptProbe = keyof typeof MARKETING_POSTGRES_RECEIPTS;
+
+export function isMarketingPostgresReceiptProbe(key: ProbeKey): key is MarketingPostgresReceiptProbe {
+  return Object.hasOwn(MARKETING_POSTGRES_RECEIPTS, key);
 }
 
 export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
@@ -1689,21 +1704,22 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     probeKey: "marketing_live_probe",
   }),
   def({
-    id: "LT-MKT-11",
+    id: MARKETING_APOLLO_CASE_ID,
     suite: "mkt",
     title: "Live Apollo 2-Stage Search + Enrich + Caps",
     mode: "AUTO-LIVE",
     phase: 3,
-    requiresEnv: ["APOLLO_API_KEY", "LIVE_TEST_MARKETING_URL"],
-    requiresMarketingUrl: true,
-    requiresLiveSendLock: true,
-    estimatedMaxUsd: 0.1,
+    requiresEnv: [],
+    requiresPostgres: true,
     mutating: true,
-    cleanupNote: "Keep dailyCreditCap<=2 and purge test prospect records.",
-    probeKey: "manual_checklist_probe",
+    cleanupNote: "The local fixture drops its test database. Remove the staged test prospect records after verification.",
+    probeKey: "marketing_apollo_acceptance",
     checklist: [
-      "Confirm dailyCreditCap=2 on the isolated Marketing server at GET /api/apollo/credits before issuing paid requests.",
-      "Use the approved test domain. Verify zero-credit search and cache hits, a correlated provider and ledger receipt for each paid lookup, and cap refusal before dispatch.",
+      "Record the approved isolated staging build. Verify live billing and dailyCreditCap=2 at GET /api/apollo/credits before paid requests.",
+      "Use the allowlisted test domain and adult test contacts. Confirm free search returns 200 and its repeat hits the cache within 24 hours.",
+      "Verify a confirmed work email. Keep personal email, phone, and waterfall enrichment off.",
+      "Record redacted provider, Apollo credit ledger and Core cost ledger receipts for two uncached paid lookups. Confirm repeats are free and the third uncached lookup is refused before dispatch.",
+      "Remove the staged test prospects and cache rows. Record cleanup in the evidence notes.",
     ],
   }),
   def({

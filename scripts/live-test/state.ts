@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { MARKETING_CACHE_TEST_NAME, MARKETING_PAYOUT_TEST_NAMES, getCaseById, isMarketingPostgresReceiptProbe } from "./manifest.ts";
+import { MARKETING_POSTGRES_RECEIPTS, getCaseById, isMarketingPostgresReceiptProbe } from "./manifest.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
 import type {
   CaseCheckpoint,
@@ -221,7 +221,7 @@ export function markManualCase(
   }
   if (isMarketingPostgresReceiptProbe(def.probeKey) && outcome === "pass") {
     if (!hasMarketingPostgresReceipt(def, state.cases[def.id])) {
-      const scope = def.probeKey === "marketing_cache_acceptance" ? "cache test" : "city, proof, and payout tests";
+      const { scope } = MARKETING_POSTGRES_RECEIPTS[def.probeKey];
       throw new Error(`${def.id} requires its named local ${scope} before sign-off.`);
     }
     if (!notes.trim()) {
@@ -267,8 +267,8 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
 }
 
 function hasMarketingPostgresReceipt(def: CaseDefinition, checkpoint: CaseCheckpoint | undefined): boolean {
-  if (checkpoint?.probeKey !== def.probeKey || checkpoint.phase !== def.phase ||
-    !checkpoint.logFile || checkpoint.memoizedFromCaseId) {
+  if (!isMarketingPostgresReceiptProbe(def.probeKey) || checkpoint?.probeKey !== def.probeKey ||
+    checkpoint.phase !== def.phase || !checkpoint.logFile || checkpoint.memoizedFromCaseId) {
     return false;
   }
   try {
@@ -277,10 +277,10 @@ function hasMarketingPostgresReceipt(def: CaseDefinition, checkpoint: CaseCheckp
       log.status !== "manual_pending" || log.exitCode !== 0 || log.memoizedFromCaseId) {
       return false;
     }
-    if (def.probeKey === "marketing_cache_acceptance") return log.details?.verifiedTest === MARKETING_CACHE_TEST_NAME;
+    const { testNames } = MARKETING_POSTGRES_RECEIPTS[def.probeKey];
+    if (def.probeKey === "marketing_cache_acceptance") return log.details?.verifiedTest === testNames[0];
     const names = log.details?.verifiedTests;
-    return Array.isArray(names) && names.length === MARKETING_PAYOUT_TEST_NAMES.length &&
-      MARKETING_PAYOUT_TEST_NAMES.every(name => names.includes(name));
+    return Array.isArray(names) && names.length === testNames.length && testNames.every(name => names.includes(name));
   } catch {
     return false;
   }
