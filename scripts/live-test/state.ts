@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { MARKETING_CACHE_CASE_ID, MARKETING_CACHE_TEST_NAME } from "./manifest.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
 import type {
   CaseCheckpoint,
@@ -218,6 +219,14 @@ export function markManualCase(
   if (def.probeKey === "chatgpt_connector_checklist" && outcome === "pass" && !notes.trim()) {
     throw new Error("LT-MCP-06 requires evidence notes for the revised ChatGPT connector checklist.");
   }
+  if (def.probeKey === "marketing_cache_acceptance" && outcome === "pass") {
+    if (!hasMarketingCacheReceipt(state.cases[def.id])) {
+      throw new Error(`${def.id} requires its named local cache test before sign-off.`);
+    }
+    if (!notes.trim()) {
+      throw new Error(`${def.id} requires staging evidence notes before sign-off.`);
+    }
+  }
   const status: CaseStatus = outcome === "pass" ? "manual_passed" : "failed";
   return recordCaseResult(
     state,
@@ -234,6 +243,11 @@ export function markManualCase(
 }
 
 export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined): CaseStatus | undefined {
+  if (checkpoint?.id === MARKETING_CACHE_CASE_ID &&
+    (checkpoint.status === "passed" || checkpoint.status === "manual_passed") &&
+    (checkpoint.status !== "manual_passed" || !checkpoint.manualNotes?.trim() || !hasMarketingCacheReceipt(checkpoint))) {
+    return "manual_pending";
+  }
   if (checkpoint?.id === "LT-CORE-10" && checkpoint.probeKey !== "photo_screen_live" &&
     (checkpoint.status === "passed" || checkpoint.status === "manual_passed")) {
     return "pending";
@@ -248,6 +262,20 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
     return "manual_pending";
   }
   return checkpoint?.status;
+}
+
+function hasMarketingCacheReceipt(checkpoint: CaseCheckpoint | undefined): boolean {
+  if (checkpoint?.probeKey !== "marketing_cache_acceptance" || !checkpoint.logFile || checkpoint.memoizedFromCaseId) {
+    return false;
+  }
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    return log?.id === MARKETING_CACHE_CASE_ID && log.probeKey === checkpoint.probeKey &&
+      log.phase === 3 && log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId &&
+      log.details?.verifiedTest === MARKETING_CACHE_TEST_NAME;
+  } catch {
+    return false;
+  }
 }
 
 export function isCaseCompleted(checkpoint: CaseCheckpoint | undefined): boolean {
