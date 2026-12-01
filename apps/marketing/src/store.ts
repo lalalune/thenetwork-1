@@ -27,6 +27,7 @@ import {
   DEFAULT_MONTHLY_BUDGET_CENTS,
   DEFAULT_SLOP_CASH_CHAIN,
   DEFAULT_SLOP_CASH_REPO,
+  w9AnnualThresholdCents,
 } from "./constants.ts";
 import {
   PolicyViolationError,
@@ -1389,16 +1390,16 @@ export async function isGloballySuppressedPhoneHash(
 // ============================================================================
 
 export class MemoryMarketingStore implements MarketingStore {
-  async claimFiatPayout(): Promise<FiatPayoutState> {
-    return { kind: "blocked", reason: "DURABLE_PAYOUT_STORE_REQUIRED" };
+  claimFiatPayout(): Promise<FiatPayoutState> {
+    return Promise.resolve({ kind: "blocked", reason: "DURABLE_PAYOUT_STORE_REQUIRED" });
   }
 
-  async readPendingFiatPayout(): Promise<null> {
-    return null;
+  readPendingFiatPayout(): Promise<null> {
+    return Promise.resolve(null);
   }
 
-  async finishFiatPayout(): Promise<FiatPayoutState> {
-    return { kind: "blocked", reason: "DURABLE_PAYOUT_STORE_REQUIRED" };
+  finishFiatPayout(): Promise<FiatPayoutState> {
+    return Promise.resolve({ kind: "blocked", reason: "DURABLE_PAYOUT_STORE_REQUIRED" });
   }
   readonly clock: Clock;
   private readonly idGen: () => string;
@@ -5946,6 +5947,9 @@ export class PgMarketingStore implements MarketingStore {
         campaign, tier: task.tier, amountCents: task.amountCents, taskKind: task.taskKind,
         useSlopCash: false, slopCashEnvEnabled: false,
       });
+      if (task.amountCents > w9AnnualThresholdCents) {
+        return { kind: "blocked", reason: "FIAT_PAYOUT_W9_REQUIRED" };
+      }
       const claim: FiatPayoutClaim = {
         ...destination, taskId, proofId, amountCents: task.amountCents, currency: "usd",
         correlation: `${FIAT_CORRELATION_PREFIX}${this.idGen()}`,
