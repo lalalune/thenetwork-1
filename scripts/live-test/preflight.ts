@@ -1,4 +1,5 @@
 import { createConnection } from "node:net";
+import { isMarketingPostgresReceiptProbe } from "./manifest.ts";
 import { readMcpStagingSites } from "./mcp-protocol.ts";
 import {
   inspectSafetyStatus,
@@ -89,7 +90,7 @@ export async function runPreflight(
     (!options.suite || c.suite === options.suite) && (options.phase === undefined || c.phase === options.phase));
   const hasDatabaseUrl = Boolean(env.NETWORK_DATABASE_URL?.trim());
 
-  const needsLocalPostgres = !hasDatabaseUrl || selected.some(c => c.probeKey === "marketing_cache_acceptance");
+  const needsLocalPostgres = !hasDatabaseUrl || selected.some(c => isMarketingPostgresReceiptProbe(c.probeKey));
   const localPostgresReachable = options.postgresReachableOverride ??
     (options.skipNetworkChecks || !needsLocalPostgres ? "skipped" :
       postgresPort !== undefined && await checkTcpPort("127.0.0.1", postgresPort));
@@ -156,7 +157,7 @@ export async function runPreflight(
         `LIVE_TEST_MARKETING_URL (${marketingUrl}) is a production domain and case is mutating.`,
       );
     }
-    if (def.probeKey === "marketing_cache_acceptance" && (postgresPort === undefined || localPostgresReachable === false)) {
+    if (isMarketingPostgresReceiptProbe(def.probeKey) && (postgresPort === undefined || localPostgresReachable === false)) {
       reasons.push("Use a running local test Postgres on a valid OBSERVATORY_PG_PORT other than 54329.");
     } else if (def.requiresPostgres && postgresReachable === false) {
       reasons.push(postgresPort === undefined

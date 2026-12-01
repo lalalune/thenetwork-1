@@ -1378,6 +1378,77 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
     TEST_TIMEOUT,
   );
 
+  test("LT-MKT-19 checks city hiring, adult screening, FTC disclosure, and New York likeness release", async () => {
+    const streetTeam = { role: "street_fliering", budgetCents: 25_000 };
+    const nyc = await api<{ packet: { city: string; craigslistPost: { filterToken: string } } }>(
+      "POST", "/api/hiring-packet", { ...streetTeam, city: "nyc" },
+    );
+    expect(nyc).toMatchObject({
+      status: 200,
+      data: { packet: { city: "nyc", craigslistPost: { filterToken: "NYC 18+ CONFIRMED" } } },
+    });
+    const sf = await api("POST", "/api/hiring-packet", { ...streetTeam, city: "sf" });
+    expect(sf).toMatchObject({
+      status: 403,
+      data: { code: "CITY_COMPLIANCE_BLOCKED", error: expect.stringContaining("direct 1099 hiring is blocked") },
+    });
+    const london = await api("POST", "/api/hiring-packet", { ...streetTeam, city: "london" });
+    expect(london).toMatchObject({
+      status: 403,
+      data: { code: "CITY_COMPLIANCE_BLOCKED", error: expect.stringContaining("Free Printed Matter Distribution Licence") },
+    });
+    const agency = await api("POST", "/api/hiring-packet", {
+      ...streetTeam, role: "agency_booking", city: "london", boroughLicenceRef: "CAMDEN-S3A-2026-001",
+    });
+    expect(agency).toMatchObject({ status: 200, data: { packet: { city: "london" } } });
+
+    const campaign = await store.createCampaign({
+      slug: "lt-mkt-19-proof-compliance", name: "Local proof compliance", appId: "ntwrk",
+      city: "nyc", billingArmed: true, status: "active",
+    });
+    const worker = await api<{ human: { id: string } }>("POST", "/api/humans", {
+      handleOrEmailHmac: "lt-mkt-19-adult-proof-worker", displayLabel: "Local applicant fixture",
+      channel: "email", role: "creator", city: "nyc",
+    });
+    expect(worker.status).toBe(201);
+    const workerId = worker.data.human.id;
+    const engine = new CrowdsourcingEngine({ store, clock, bridge: createNetworkCoreBridge({ sql, clock }) });
+    const filterToken = nyc.data.packet.craigslistPost.filterToken;
+    expect(await engine.screenApplicantReply({
+      humanId: workerId,
+      replyText: `${filterToken}. I take the subway to Union Square and have event promo experience. I have a portfolio clip.`,
+      statedAge: 25, city: "nyc", filterToken,
+    })).toMatchObject({ decision: "auto_hire", passed: true });
+    expect(await store.getHuman(workerId)).toMatchObject({ lowestAge: 25 });
+
+    const created = await api<{ task: { id: string } }>("POST", "/api/tasks", {
+      campaignId: campaign.id, tier: 4, taskKind: "creator_video", city: "nyc",
+      title: "Synthetic creator proof", briefText: "Local proof compliance", vendorChannel: "creator_direct",
+      assigneeHumanId: workerId, assigneeAgeYears: 25, amountCents: 1_000, payoutRail: "fiat_stripe", status: "hired",
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.data.task.id;
+    const proof = {
+      taskId, proofKind: "creator_video", evidenceUrl: "https://www.youtube.com/watch?v=synthetic-local-proof",
+      ftcDisclosed: true, likenessReleaseOk: true, geoTimeValid: true, verifiedSignupsCount: 1, workerAge: 25,
+      authorizePayout: false,
+    };
+    for (const { flags, reason } of [
+      { flags: { ftcDisclosed: false }, reason: "missing_ftc_disclosure" },
+      { flags: { likenessReleaseOk: false }, reason: "missing_ny_likeness_release" },
+    ]) {
+      const result = await api<{ proof: { id: string } }>("POST", "/api/proofs", { ...proof, ...flags });
+      expect(result).toMatchObject({
+        status: 400, data: { approved: false, payoutAuthorized: false, rejectionReason: reason },
+      });
+      expect(await store.getProof(result.data.proof.id)).toMatchObject({ verdict: "rejected" });
+    }
+    expect(await api("POST", "/api/proofs", proof)).toMatchObject({
+      status: 201, data: { approved: true, payoutAuthorized: false, task: { status: "proof_verified" } },
+    });
+    expect(await sql`select 1 from marketing.budget_ledger where task_id = ${taskId}`).toEqual([]);
+  }, TEST_TIMEOUT);
+
   async function fixtureFiatStore(workerId: string, bound = true): Promise<PgMarketingStore> {
     await sql`update marketing.humans set contract_signed = true, contract_signed_at = now() where id = ${workerId}`;
     return new PgMarketingStore(sql, {
@@ -2422,36 +2493,12 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
   );
 
   test(
-    "14. Multi-City Discovery + Legal Guardrails (CA AB5 / London Schedule 3A) + CTE Attribution Overview",
+    "14. Multi-City Discovery + CTE Attribution Overview",
     async () => {
       // Multi-city configs available via /api/cities
       const citiesRes = await api<{ cities: Array<{ code: string }> }>("GET", "/api/cities");
       expect(citiesRes.status).toBe(200);
       expect(citiesRes.data.cities.length).toBe(7);
-
-      // CA AB5 blocks direct 1099 street fliering in SF; London blocks without Schedule 3A boroughLicenceRef
-      const sfBlocked = await api<{ code: string }>("POST", "/api/hiring-packet", {
-        role: "street_fliering",
-        city: "sf",
-        budgetCents: 25_000,
-      });
-      expect(sfBlocked.status).toBe(403);
-
-      const londonBlocked = await api<{ code: string }>("POST", "/api/hiring-packet", {
-        role: "street_fliering",
-        city: "london",
-        budgetCents: 25_000,
-      });
-      expect(londonBlocked.status).toBe(403);
-
-      // Agency booking (W-2 / PAYE agency mode) is allowed in both SF & London
-      const londonAgency = await api<{ packet: { city: string } }>("POST", "/api/hiring-packet", {
-        role: "agency_booking",
-        city: "london",
-        budgetCents: 25_000,
-        boroughLicenceRef: "CAMDEN-S3A-2026-001",
-      });
-      expect(londonAgency.status).toBe(200);
 
       // Parallel discovery dedupes NYC DOHMH + HN + YouTube RSS
       const disc = await api<{

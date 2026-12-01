@@ -23,7 +23,7 @@ import {
 } from "../../packages/core/src/llm.ts";
 import { rankVenuesForMatch, rerankTopVenuesWithLLM } from "../../packages/core/src/venues.ts";
 import { llmUnderstand } from "../../packages/network/src/extract.ts";
-import { MARKETING_CACHE_TEST_NAME } from "./manifest.ts";
+import { MARKETING_CACHE_TEST_NAME, MARKETING_PAYOUT_TEST_NAMES } from "./manifest.ts";
 import { mcpProtocolMatrixProbe } from "./mcp-protocol.ts";
 import { photoScreenLiveProbe } from "./photo-screen.ts";
 import { checkTcpPort, localPostgresPort } from "./preflight.ts";
@@ -1241,14 +1241,19 @@ const e2eConnectorProbe: ProbeHandler = async ctx => {
   };
 };
 
-const readMarketingCacheTestReport = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+const readMarketingTestReport = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   testResults: Schema.Array(Schema.Struct({
     name: Schema.String,
     assertionResults: Schema.Array(Schema.Struct({ title: Schema.String, status: Schema.String })),
   })),
 })));
 
-const marketingCacheAcceptance: ProbeHandler = async ctx => {
+async function marketingPostgresAcceptance(
+  ctx: ProbeContext,
+  testNames: readonly string[],
+  scope: string,
+  details: Record<string, unknown>,
+): Promise<ProbeResult> {
   const port = localPostgresPort(ctx.env);
   if (port === undefined || !await checkTcpPort("127.0.0.1", port)) {
     return {
@@ -1257,14 +1262,15 @@ const marketingCacheAcceptance: ProbeHandler = async ctx => {
     };
   }
 
-  const dir = mkdtempSync(join(tmpdir(), "network-marketing-cache-"));
+  const dir = mkdtempSync(join(tmpdir(), "network-marketing-qualification-"));
   try {
     const reportPath = join(dir, "vitest.json");
     const testFile = "apps/marketing/test/marketing.integration.test.ts";
+    const testNamePattern = testNames.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
     const proc = runSubprocess(process.execPath, [
       "node_modules/vitest/vitest.mjs", "run", "--configLoader", "runner", "--no-cache",
       "--project", "integration", "--maxWorkers=1", "--reporter=json", "--outputFile", reportPath,
-      "--testNamePattern", `${MARKETING_CACHE_TEST_NAME}$`, testFile,
+      "--testNamePattern", `(?:${testNamePattern})$`, testFile,
     ], ctx.cwd, {
       PATH: ctx.env.PATH,
       HOME: ctx.env.HOME,
@@ -1274,24 +1280,25 @@ const marketingCacheAcceptance: ProbeHandler = async ctx => {
       LIVE_TEST_EXISTING_POSTGRES_ONLY: "1",
     });
     const reports = proc.exitCode === 0 && existsSync(reportPath)
-      ? readMarketingCacheTestReport(readFileSync(reportPath, "utf8")).testResults : [];
+      ? readMarketingTestReport(readFileSync(reportPath, "utf8")).testResults : [];
     const assertions = reports.find(report => report.name === resolve(ctx.cwd, testFile))?.assertionResults;
-    const passed = assertions?.some(test => test.title === MARKETING_CACHE_TEST_NAME && test.status === "passed");
+    const passedTitles = assertions?.filter(test => test.status === "passed").map(test => test.title) ?? [];
+    const passed = passedTitles.length === testNames.length && testNames.every(name => passedTitles.includes(name));
     return {
       status: passed ? "manual_pending" : "failed",
       summary: passed
-        ? "The named Marketing HTTP and Postgres cache test passed. Record the staged live evidence before sign-off."
-        : `The named Marketing cache test did not pass (exit ${proc.exitCode}).`,
+        ? `The named Marketing HTTP and Postgres ${scope} passed. Record the staging evidence before sign-off.`
+        : `The named Marketing ${scope} did not pass (exit ${proc.exitCode}).`,
       command: proc.commandLine,
       exitCode: proc.exitCode,
       needsScriptReview: !passed,
       checklist: ctx.caseDef.checklist,
-      details: passed ? { verifiedTest: MARKETING_CACHE_TEST_NAME } : undefined,
+      details: passed ? details : undefined,
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-};
+}
 
 const securitySuiteProbe: ProbeHandler = async ctx => {
   const proc = runSubprocess("pnpm", ["run", "security"], ctx.cwd, ctx.env, 600_000);
@@ -1356,7 +1363,12 @@ export const PROBE_REGISTRY: Record<ProbeKey, ProbeHandler> = {
   staged_mcp_protocol_matrix: mcpProtocolMatrixProbe,
   chatgpt_connector_checklist: manualChecklistProbe,
   marketing_live_probe: marketingLiveProbe,
-  marketing_cache_acceptance: marketingCacheAcceptance,
+  marketing_cache_acceptance: ctx => marketingPostgresAcceptance(
+    ctx, [MARKETING_CACHE_TEST_NAME], "cache test", { verifiedTest: MARKETING_CACHE_TEST_NAME },
+  ),
+  marketing_payout_acceptance: ctx => marketingPostgresAcceptance(
+    ctx, MARKETING_PAYOUT_TEST_NAMES, "city, proof, and payout tests", { verifiedTests: [...MARKETING_PAYOUT_TEST_NAMES] },
+  ),
   e2e_connector_probe: e2eConnectorProbe,
   security_suite_probe: securitySuiteProbe,
   manual_checklist_probe: manualChecklistProbe,
