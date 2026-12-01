@@ -6,6 +6,7 @@ import { createHmac } from "node:crypto";
 import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import type { LLM } from "../../../packages/core/src/llm.ts";
 import { serveHttp } from "../../../packages/core/src/runtime/http.ts";
@@ -38,6 +39,11 @@ import { APPS } from "../../../packages/platform/src/apps.ts";
 import { PgPeopleStore as PlatformPeopleStore } from "../../../packages/platform/src/pg-store.ts";
 
 const execFileAsync = promisify(execFile);
+const decodeApolloMatchRequest = Schema.decodeUnknownSync(Schema.Struct({
+  id: Schema.String,
+  reveal_personal_emails: Schema.Boolean,
+  reveal_phone_number: Schema.Boolean,
+}));
 
 const TEST_TIMEOUT = 120_000;
 const TEST_PLATFORM_HASH_KEY = "marketing-integration-fixture-hash-key";
@@ -3395,13 +3401,13 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
     });
     const finish = Promise.withResolvers<void>();
     const threeRequests = Promise.withResolvers<void>();
-    const sent: unknown[] = [];
+    const sent: ReturnType<typeof decodeApolloMatchRequest>[] = [];
     const loopback = fetch;
     const transport = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const request = new Request(input, init);
       if (new URL(request.url).hostname !== "api.apollo.io") return loopback(request);
       expect(new URL(request.url).pathname).toBe("/api/v1/people/match");
-      const body = await request.json();
+      const body = decodeApolloMatchRequest(await request.json());
       sent.push(body);
       if (sent.length === 3) threeRequests.resolve();
       await finish.promise;
@@ -3429,7 +3435,7 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
         }));
       }
       for (const [i, id] of ["local-a", "local-b", "local-c"].entries()) {
-        const listener = listeners[i % listeners.length]!;
+        const listener = listeners[i % listeners.length];
         requests.push(loopback(`${listener.url}/api/apollo/enrich`, {
           method: "POST",
           headers: { Authorization: `Bearer ${listener.token}`, "Content-Type": "application/json" },
@@ -3440,11 +3446,14 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
       await Promise.race([threeRequests.promise, ...requests]);
       finish.resolve();
       const responses = await Promise.all(requests);
-      const results = await Promise.all(responses.map(async response => ({ status: response.status, body: await response.json() })));
+      const results = await Promise.all(responses.map(async response => {
+        const body: unknown = await response.json();
+        return { status: response.status, body };
+      }));
       expect(sent).toHaveLength(2);
-      expect(sent).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
-        reveal_personal_emails: false, reveal_phone_number: false,
-      })));
+      for (const body of sent) {
+        expect(body).toMatchObject({ reveal_personal_emails: false, reveal_phone_number: false });
+      }
       expect(results.filter(result => result.status === 200)).toHaveLength(2);
       expect(results.find(result => result.status === 400)?.body).toMatchObject({
         blockedReason: "apollo_daily_credit_cap_exceeded", creditsSpent: 0,
@@ -3488,7 +3497,7 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
       expect(url.pathname).toBe("/api/v1/people/match");
       expect(url.searchParams.get("run_waterfall_email")).toBe("false");
       expect(url.searchParams.get("run_waterfall_phone")).toBe("false");
-      const { id } = await request.json();
+      const { id } = decodeApolloMatchRequest(await request.json());
       sent.push(id);
       if (id === "rate-limit") {
         return Response.json({ error_details: {
@@ -3526,7 +3535,8 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
         headers: { Authorization: `Bearer ${server.token}`, "Content-Type": "application/json" },
         body: body ? JSON.stringify(body) : undefined,
       });
-      return { status: response.status, data: await response.json() };
+      const data: unknown = await response.json();
+      return { status: response.status, data };
     }
     const enrich = (server: Awaited<ReturnType<typeof start>>, id: string, opts = {}) =>
       request(server, "enrich", { ...opts, campaignId: campaign.id, apolloPersonId: id, city: "nyc" });
@@ -3596,6 +3606,10 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
   test("LT-MKT-11 recovers a failed Core cost write from its settled Apollo receipt without another provider call", async () => {
     let now = Date.UTC(2032, 0, 31, 23, 50);
     const fixtureClock: Clock = { now: () => now };
+    const serviceRole = `apollo_projection_test_${process.pid}`;
+    const serviceUrl = new URL(dbUrl);
+    serviceUrl.username = serviceRole;
+    let serviceRoleCreated = false;
     const { creditsHeld } = await store.getApolloCreditUsage(now);
     const campaign = await store.createCampaign({
       slug: "apollo-cost-recovery", name: "Local Apollo cost recovery", appId: "peon",
@@ -3622,7 +3636,7 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
     const listeners: Awaited<ReturnType<typeof createMarketingServer>>[] = [];
     const stores: PgMarketingStore[] = [];
     const open = async () => {
-      const pgStore = new PgMarketingStore(dbUrl, { clock: fixtureClock, hashKey: TEST_PLATFORM_HASH_KEY });
+      const pgStore = new PgMarketingStore(serviceUrl.href, { clock: fixtureClock, hashKey: TEST_PLATFORM_HASH_KEY });
       stores.push(pgStore);
       const listener = await createMarketingServer({
         store: pgStore, clock: fixtureClock, deviceBridge, env,
@@ -3639,6 +3653,18 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
       },
     );
     try {
+      await sql.unsafe(`create role ${serviceRole} login nosuperuser nobypassrls in role network_service`);
+      serviceRoleCreated = true;
+      const principal = new SQL(serviceUrl.href);
+      try {
+        const identity = await principal`
+          select current_user::text as name, rolsuper as superuser, rolbypassrls as bypass
+          from pg_roles where rolname = current_user
+        `;
+        expect(identity).toEqual([{ name: serviceRole, superuser: false, bypass: false }]);
+      } finally {
+        await principal.close();
+      }
       await sql`
         alter table network.cost_ledger add constraint fixture_apollo_cost_unavailable check (provider <> 'apollo') not valid
       `;
@@ -3682,8 +3708,9 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
     } finally {
       await Promise.allSettled(listeners.map(listener => listener.stop()));
       await Promise.allSettled(stores.map(pgStore => pgStore.close()));
-      await sql`alter table network.cost_ledger drop constraint if exists fixture_apollo_cost_unavailable`;
       transport.mockRestore();
+      await sql`alter table network.cost_ledger drop constraint if exists fixture_apollo_cost_unavailable`;
+      if (serviceRoleCreated) await sql.unsafe(`drop role ${serviceRole}`);
     }
   }, TEST_TIMEOUT);
 
