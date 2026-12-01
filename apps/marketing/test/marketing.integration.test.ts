@@ -1388,14 +1388,16 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
       data: { packet: { city: "nyc", craigslistPost: { filterToken: "NYC 18+ CONFIRMED" } } },
     });
     const sf = await api("POST", "/api/hiring-packet", { ...streetTeam, city: "sf" });
+    const sfError: unknown = expect.stringContaining("direct 1099 hiring is blocked");
     expect(sf).toMatchObject({
       status: 403,
-      data: { code: "CITY_COMPLIANCE_BLOCKED", error: expect.stringContaining("direct 1099 hiring is blocked") },
+      data: { code: "CITY_COMPLIANCE_BLOCKED", error: sfError },
     });
     const london = await api("POST", "/api/hiring-packet", { ...streetTeam, city: "london" });
+    const londonError: unknown = expect.stringContaining("Free Printed Matter Distribution Licence");
     expect(london).toMatchObject({
       status: 403,
-      data: { code: "CITY_COMPLIANCE_BLOCKED", error: expect.stringContaining("Free Printed Matter Distribution Licence") },
+      data: { code: "CITY_COMPLIANCE_BLOCKED", error: londonError },
     });
     const agency = await api("POST", "/api/hiring-packet", {
       ...streetTeam, role: "agency_booking", city: "london", boroughLicenceRef: "CAMDEN-S3A-2026-001",

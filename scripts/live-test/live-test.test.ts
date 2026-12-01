@@ -273,7 +273,7 @@ describe("LT-MKT-19 local payout acceptance", () => {
     }
 
     const names = [...MARKETING_PAYOUT_TEST_NAMES];
-    expect(new Set(names).size).toBe(14);
+    expect(new Set(names).size).toBe(16);
     const log: CaseLog = {
       id: def.id, suite: def.suite, phase: def.phase, mode: def.mode, probeKey: def.probeKey,
       startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "2026-12-01T00:00:01.000Z", durationMs: 1000,

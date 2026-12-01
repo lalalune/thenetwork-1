@@ -39,6 +39,7 @@ export const MARKETING_PAYOUT_TEST_NAMES = [
     "billing-disarmed", "provider-unconfigured", "destination-revoked", "contract-unverified",
     "unarmed-low-tier", "creator-proof-kind-mismatch", "legacy-queued-needs-reconciliation",
     "provider-definitively-refused", "provider-missing-receipt", "provider-mismatched-receipt", "provider-confirmed",
+    "w9-threshold", "w9-required-above-threshold",
   ].map(scenario => `LT-MKT-19 proof payout requires a confirmed live receipt (${scenario}, spec/marketingPolicy.md)`),
   "LT-MKT-19 concurrent verified proofs dispatch at most one payout (spec/marketingPolicy.md)",
   "LT-MKT-19 an uncertain payout retains exposure across restart and UTC reset until verified readback",
