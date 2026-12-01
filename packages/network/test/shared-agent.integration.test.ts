@@ -11,7 +11,7 @@ import {applySchema, DEV_PG_PORT} from "../../db/dev-pg.ts";
 import {APPS, type AppInfo} from "../../platform/src/apps.ts";
 import {upsertVenue} from "../../platform/src/venue-store.ts";
 import {svcSign} from "../../core/src/svc/svc-auth.ts";
-import {TURN_PATH, TURN_RECEIPT_PATH, type TurnRequest, type TurnReceiptRequest} from "../../core/src/svc/contract.ts";
+import {TURN_PATH, TURN_RECEIPT_PATH, type TurnRequest, type TurnReceiptRequest, type TurnResponse} from "../../core/src/svc/contract.ts";
 import {BlooioAdapter, DryRunAdapter} from "../service/channel.ts";
 import type { SendRequest } from "../../blooio/src/types.ts";
 import {CONTEXT_UNAVAILABLE_REPLY, lookingForAsk, NetworkService} from "../service/service.ts";
@@ -94,6 +94,50 @@ test("signed turns collect direct replies, replay immutable JSON and isolate con
   expect(row.sender).toBeNull();expect(row.event).toBeNull();expect(row.type).toBe("object");expect(row.replies.length).toBe(1);
   expect(escaped).toBe(0);
 },60_000);
+
+// spec/boundedHelp.md, "A direct home-entry request goes to staff before contacting helpers".
+test("signed bounded help separates child care and transport from supervised outings and object tasks", async () => {
+  const cases = [
+    { text: "Find someone to take my kids to school.", category: null },
+    { text: "Find someone to walk my kids to school.", category: null },
+    { text: "Find someone to bring my daughter home from practice.", category: null },
+    { text: "Find someone to fetch my son from daycare.", category: null },
+    { text: "Find someone to help escort my kids to school.", category: null },
+    { text: "Find someone to help take care of my kids on Saturday.", category: null },
+    { text: "Find someone to pick my two kids up from school.", category: null },
+    { text: "Find someone to take my kids' bikes to the shop.", category: "social" },
+    { text: "Find someone to help walk with my kids and me in the park.", category: "help" },
+    { text: "Find someone to help take care of my kids' bikes at the repair shop.", category: "help" },
+  ];
+  const app = APPS.ntwrk;
+  const refusal = copyFor(brandOf(app)).requestOutOfScope;
+  const actual = [];
+  for (const [index, { text }] of cases.entries()) {
+    const phone = `+1212555037${index}`;
+    const invitation = await service.accounts.invite(app, phone);
+    if (!invitation) throw new Error("Bounded help fixture invitation refused");
+    const joined = await service.accounts.join(app, { e164: phone, personId: invitation.personId }, {
+      firstName: "Rae", age: 30, homeCity: "nyc", consent: { sms: true, wording: app.consent.text },
+    });
+    if (!joined.ok) throw new Error(`Bounded help fixture join failed: ${joined.error}`);
+    for (const [step, answer] of ["I enjoy hiking and cooking", "Saturday afternoons work for me", "Small groups are good"].entries()) {
+      clock.advance(MINUTE);
+      expect((await post(turn(`bounded-help-${index}-profile-${step}`, phone, answer, app.id))).status).toBe(200);
+    }
+
+    const before = escaped;
+    clock.advance(MINUTE);
+    const response = await post(turn(`bounded-help-${index}-request`, phone, text, app.id));
+    expect(response.status).toBe(200);
+    const result = await response.json() as TurnResponse;
+    if (result.outcome !== "handled") throw new Error(`Expected a handled help request: ${text}`);
+    expect(result.delivery).toBe("collected");
+    const saved = await sql`select category from network.requests where app_id=${app.id} and member_id=${joined.membership.memberId}`;
+    actual.push({ text, refused: result.replies.includes(refusal), categories: saved.map(row => row.category) });
+    expect(escaped).toBe(before);
+  }
+  expect(actual).toEqual(cases.map(({ text, category }) => ({ text, refused: category === null, categories: category === null ? [] : [category] })));
+}, 60_000);
 
 test("signed answers to the enrollment question require a positive app choice", async () => {
   // spec/textEnrollment.md, "A current Network member's answer controls other-app enrollment"
