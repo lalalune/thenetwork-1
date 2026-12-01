@@ -623,11 +623,46 @@ test("signed solo concierge offers current public listings without recruiting an
     const previous = await post(asked);
     expect(previous.status).toBe(409);
     expect(await previous.json()).toEqual({ error: "turn_concierge_changed", retryable: false });
-    const empty = await post(request("no-current-solo-events", adult));
-    expect((await empty.json()).replies[0]).toContain("couldn't find any current NYC Parks listings");
+    const emptyRequest = request("no-current-solo-events", adult);
+    const empty = await post(emptyRequest);
+    expect(empty.status).toBe(200);
+    const emptyAnswer = await empty.json();
+    expect(emptyAnswer.replies[0]).toContain("couldn't find any current NYC Parks listings");
     const compound = await post(turn("compound-solo-events", teen, "Anything fun near Chelsea Market but I'm 16.", "friends"));
     expect(compound.status).toBe(200);
     expect((await compound.json()).reason).not.toBe("solo_events");
+
+    const storedTurn = (input: TurnRequest) => sql`select status, response, replies, receipt_hash
+      from platform.inbound where id = ${`msg:${input.channel}:${input.messageId}`}`;
+    const friendsOutbound = () => sql`select id, status, attempts, provider_message_id
+      from platform.outbound where app_id = 'friends' order by id`;
+    const savedAnswer = await storedTurn(emptyRequest);
+    expect(savedAnswer).toMatchObject([{ status: "done", response: emptyAnswer }]);
+    const savedOutbound = await friendsOutbound();
+
+    await sql`alter table platform.external_events rename to external_events_concierge_fixture`;
+    try {
+      const unavailable = await post(emptyRequest);
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.json()).toEqual({ error: "concierge_unavailable", retryable: true });
+
+      const freshRequest = request("first-solo-turn-during-outage", teen);
+      const fresh = await post(freshRequest);
+      expect(fresh.status).toBe(409);
+      expect(await fresh.json()).toEqual({ error: "turn_unresolved", retryable: false });
+      expect(await storedTurn(freshRequest)).toEqual([{
+        status: "unresolved", response: null, replies: [], receipt_hash: null,
+      }]);
+      expect(await storedTurn(emptyRequest)).toEqual(savedAnswer);
+      expect(await friendsOutbound()).toEqual(savedOutbound);
+    } finally {
+      await sql`alter table platform.external_events_concierge_fixture rename to external_events`;
+    }
+    const recovered = await post(emptyRequest);
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toEqual(emptyAnswer);
+    expect(await storedTurn(emptyRequest)).toEqual(savedAnswer);
+    expect(await friendsOutbound()).toEqual(savedOutbound);
     expect(escaped).toBe(before);
     expect(lineSends).toHaveLength(2);
   } finally {
