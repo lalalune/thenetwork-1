@@ -24,7 +24,7 @@ import {
   ADULT_AGE, ALCOHOL_CENTRIC_CATEGORIES, ALL_SEED_VENUES, canBeMatched, canJoin, checkExternalEventT24Quorum, checkPublishExternalEvent,
   CITY_TZ, cityTimezone, computeFollowupTimestamp, DAY, directAgreementIdiom, evaluateArrivalRelaySafe, evaluateBackupPivotV2, evaluateContactExternalProspect, evaluateDensityTier,
   evaluateExternalSourcingTrigger, evaluateFollowupSend, evaluateVenueQuarantine, evaluateVenueRedLines, extractMemberRedLines, fromLocal, HOUR, isBusinessDomain, isCity, isDatingDomain, isFriendshipDomain, isLaunchCity, isMinor,
-  isOwnCalendarIcsUrl, isVenueOpenAt, localParts, LeakGuard, MINUTE, pickPrimaryAndBackupVenue, proposeTopOne, quoteStillOpen, rejectAndPivot, rerankTopVenuesWithLLM,
+  isOwnCalendarIcsUrl, isVenueAllAges, isVenueOpenAt, localParts, LeakGuard, MINUTE, pickPrimaryAndBackupVenue, proposeTopOne, quoteStillOpen, rejectAndPivot, rerankTopVenuesWithLLM,
   seedVenuesForCity, selectWorkIntroChannel, timeZoneOf, UNDER_MIN_AGE_DECLINE, validAge, venueHardEligible,
   type Category, type City, type CityId, type ContactExternalProspectInput, type DensityTier, type ExternalEventDraft, type ExternalQuorumDecision, type Facet, type Intent,
   type LaunchCity, type LeakOptions, type LLM, type MemberId, type MemberVenuePrefs, type NetworkEvent,
@@ -6110,7 +6110,7 @@ export class ConsentNetwork implements NetworkUnderTest {
           teenFriendAllowed,
         })
         : undefined;
-      const redLinePrimary = redLinePick?.primary && (!teenFriendAllowed || redLinePick.primary.venue.allAges === true)
+      const redLinePrimary = redLinePick?.primary && (!teenFriendAllowed || isVenueAllAges(redLinePick.primary.venue))
         ? redLinePick.primary
         : undefined;
       if (needsRedLinePick && !redLinePrimary) {
@@ -12071,7 +12071,8 @@ export class ConsentNetwork implements NetworkUnderTest {
       ?? (liveVenues.length ? liveVenues : ALL_SEED_VENUES);
     const backupId = opp.backupVenueId;
     const backup = backupId ? this.venueForPivot(backupId, pool.find(v => v.id === backupId)) : undefined;
-    const hasVerifiedBackup = Boolean(backup && backup.status === "active");
+    const hasVerifiedBackup = Boolean(backup && backup.status === "active"
+      && (opp.teenRuleAt === undefined || isVenueAllAges(backup)));
     const shouldPivot = evaluateBackupPivotV2(
       reportedClosed,
       reportedFull,
@@ -12154,7 +12155,8 @@ export class ConsentNetwork implements NetworkUnderTest {
     teenFriendAllowed = false,
     opts: { hasReservation?: boolean; openEvent?: boolean; concurrentHeadcount?: number } = {}
   ): boolean {
-    if ((teenFriendAllowed || prefs.some(p => !canBeMatched(p.age))) && venue.allAges !== true) return false;
+    const venueAllAges = isVenueAllAges(venue);
+    if ((teenFriendAllowed || prefs.some(p => !canBeMatched(p.age))) && !venueAllAges) return false;
     const minParticipantAge = prefs.length ? Math.min(...prefs.map(p => p.age)) : 0;
     const groupSize = Math.max(1, prefs.length);
     const hasReservation = opts.hasReservation === true;
@@ -12162,7 +12164,6 @@ export class ConsentNetwork implements NetworkUnderTest {
     const isAfterDark = parts.hour >= 19 || parts.hour < 7;
     const openCheck = isVenueOpenAt(venue, tz, startMs, 30);
     const isAlcoholCentric = venue.isAlcoholCentric ?? (venue.isBarOnly || ALCOHOL_CENTRIC_CATEGORIES.has(venue.category));
-    const venueAllAges = venue.allAges ?? (!venue.isBarOnly && !isAlcoholCentric && (venue.ageMin ?? 0) <= 13);
     const maxBudgetTier = prefs.length ? Math.min(...prefs.map(p => p.maxBudgetTier)) : 2;
     const hardOk = venueHardEligible({
       isPublic: venue.public === true,
@@ -12484,9 +12485,9 @@ export class ConsentNetwork implements NetworkUnderTest {
         o.backupVenueId,
       );
     }
-    if (catalog || newRedLines.length || reason === "red_line") {
+    const teenFriendAllowed = o.teenRuleAt !== undefined;
+    if (catalog || teenFriendAllowed || newRedLines.length || reason === "red_line") {
       const updatedPrefs = this.participantVenuePrefsOf(going).map(p => p.prefs);
-      const teenFriendAllowed = o.teenRuleAt !== undefined;
       const currentId = state.current?.venue.id;
       const requiresCatalogAllergyEvidence = catalog !== undefined && updatedPrefs.some(p => p.severeAllergen);
       const hasRequiredAllergyEvidence = (venue: VenueRecord) =>

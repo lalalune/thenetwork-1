@@ -12,6 +12,7 @@ import type { LLM } from "./llm.ts";
 import { cleanPhrase, formatTopOneVenueSuggestion, styleViolations } from "./smsCopy.ts";
 import { CITY_TZ, cityTimezone, fromLocal, localParts, type LocalParts } from "./time.ts";
 import { ALCOHOL_CENTRIC_CATEGORIES, chooseFairMidpoint, estimateTravelMinutes, getCity } from "./cities.ts";
+import { allAgesMarkValid } from "./generated/friendIntroAge.ts";
 import {
   fairMidpointCostScaled,
   groupVenueRubricScore,
@@ -229,9 +230,9 @@ function isVenueAlcoholCentric(venue: VenueRecord): boolean {
   return venue.isAlcoholCentric ?? (venue.isBarOnly || ALCOHOL_CENTRIC_CATEGORIES.has(venue.category));
 }
 
-function isVenueAllAges(venue: VenueRecord): boolean {
-  if (typeof venue.allAges === "boolean") return venue.allAges;
-  return !venue.isBarOnly && !isVenueAlcoholCentric(venue) && (venue.ageMin ?? 0) <= 13;
+export function isVenueAllAges(venue: VenueRecord): boolean {
+  return venue.allAges === true && venue.public === true && venue.alcoholOptional
+    && allAgesMarkValid(true, venue.ageMin ?? 0, true, venue.isBarOnly || isVenueAlcoholCentric(venue));
 }
 
 function normalizeTag(tag: string): string {

@@ -54,6 +54,24 @@ All 54 cases passed across the six venue, dispatch, and coordination test
 files below, with zero skips. A fresh snapshot check matched all 284 generated
 TypeScript and VibeLang artifacts.
 
+## All-ages backup evidence
+
+At `41aa1c56`, a name-only listing ranked for the teen pair. With the same
+closure text, the coordinator moved the meetup to an unmarked venue, a
+venue with a conflicting adult-place classification, or a venue withdrawn
+by the catalog. It also refused a marked place with the permitted minimum
+age of 13.
+
+The corrected paths use the existing [all-ages rule](../../spec/friendIntroAge.md)
+for ranking and backup selection. The same unsafe candidates no longer
+replace the venue. An eligible marked backup at age 13 and a current
+catalog-only backup each replace the venue in the deterministic coordinator
+fixture. The same name-only listing remains eligible for the adult ranking
+control. All 41 cases passed across the three local ranking, coordination,
+and storage files. Both signed pivot and swap files passed all 30 cases
+on disposable Postgres. The signed teen closure with a marked backup still
+sent no relay. The targeted five-city Postgres catalog check also passed.
+
 ## Recheck
 
 ```sh
@@ -66,6 +84,10 @@ node node_modules/vitest/vitest.mjs run --configLoader runner --no-cache --proje
   packages/core/test/meetup-hardening.test.ts
 node scripts/spec-snapshots.ts --check
 ```
+
+The all-ages fixture runs in `packages/network/test/five-cities-venues-work-intro.test.ts`.
+The other two local files are `packages/network/test/pass2-safety-and-perf.test.ts`
+and `packages/core/test/meetup-hardening.test.ts`.
 
 The [venue lifecycle model](../../spec/models/venue_lifecycle.md) sends the
 member to the pause step when the third rejection uses the last pivot slot.
