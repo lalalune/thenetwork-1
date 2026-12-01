@@ -8,7 +8,8 @@ import { APPS } from "../../platform/src/apps.ts";
 import { dropDb, migratedDb, pgAvailable } from "../../platform/test/pg.ts";
 import { BlooioAdapter } from "../service/channel.ts";
 import { NetworkService } from "../service/service.ts";
-import { localBookingStart, rescheduleUpdateKey } from "../src/rescheduling.ts";
+import { BOOKING_GAP, PLAN_VENUES } from "../src/plans.ts";
+import { localBookingStart, rescheduleOfferKey, rescheduleUpdateKey } from "../src/rescheduling.ts";
 import { Mini, type Spec } from "./mini.ts";
 import { holdEveryItem, simulatedReviewJudge } from "../../engine/src/reviewJudge.ts";
 
@@ -201,11 +202,42 @@ test.skipIf(!pgAvailable)("queued invitations and meeting messages recheck the c
     expect(calls.filter(call => call.idempotencyKey === `tn:${sentCancellation}`)).toHaveLength(1);
     expect(calls.some(call => call.idempotencyKey === `tn:booked-cancellation:${planId}:${second}`)).toBe(false);
 
+    const park = PLAN_VENUES.find(venue => venue.id === "mccarren-park")!;
+    const originalAt = booked.meetingAt! + DAY;
+    const reschedulable = { ...booked, meetingAt: originalAt, venueId: park.id, venue: park.name, venueArea: park.area };
+    const proposedAt = originalAt + 2 * DAY;
+    for (const [name, gap] of [["at-gap", BOOKING_GAP], ["inside-gap", BOOKING_GAP - MINUTE]] as const) {
+      for (const phone of phones) await adapter.engaged(phone);
+      await adapter.queue.setLineSafety("review");
+      await rt.unitOfWork(net => net.importState({ ...net.exportState(), members: pairedMembers, opps: [reschedulable] }));
+      const request = `RESCHEDULE ${localBookingStart(originalAt)} TO ${localBookingStart(proposedAt)}`;
+      const response = await sendTurn(`queued-reschedule-${name}`, request);
+      expect(response.status).toBe(200);
+      const draft = (await booking())?.reschedule;
+      expect(draft).toMatchObject({ proposedAt, offered: expect.arrayContaining([first, second]) });
+      const id = rescheduleOfferKey(draft!, second!);
+      expect(await adapter.queue.statusOf(id)).toBe("retry_scheduled");
+
+      const newBooking = { ...reschedulable, id: `competing-booking-${name}`, meetingAt: proposedAt + gap };
+      await rt.unitOfWork(net => {
+        const current = net.exportState();
+        net.importState({ ...current, opps: [...current.opps, newBooking] });
+      });
+      expect((await rt.pg.load())?.opps.find(item => item.id === newBooking.id)).toMatchObject({ stage: "scheduled", meetingAt: newBooking.meetingAt });
+      clock.advance(HOUR);
+      await adapter.queue.setLineSafety(undefined);
+      await rt.deliver();
+      const [delivery] = await sql`select status, note from platform.outbound where app_id=${app.id} and id=${id}`;
+      if (name === "inside-gap") expect(delivery).toEqual({ status: "suppressed_ineligible", note: "reschedule_changed" });
+      else expect(delivery?.status).toBe("sent");
+      expect(calls.filter(call => call.idempotencyKey === `tn:${id}`)).toHaveLength(name === "inside-gap" ? 0 : 1);
+    }
+
     for (const [suffix, text] of [["drop", "I can't make it."], ["block", "Block Blair"]] as const) {
       const cancelledId = `${planId}-${suffix}`;
       await adapter.engaged(phones[0]!);
       await adapter.engaged(phones[1]!);
-      const booking = { ...booked, id: cancelledId };
+      const booking = { ...booked, id: cancelledId, meetingAt: originalAt };
       const bookingNotice = await rt.unitOfWork(net => {
         net.importState({ ...net.exportState(), members: pairedMembers, opps: [booking] });
         return stageBookingNotice(booking, 1);
