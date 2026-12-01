@@ -30,6 +30,26 @@ const CF_AI_TOKEN = "CLOUDFLARE_AI_TOKEN|CLOUDFLARE_API_TOKEN";
 const CF_AI = [CF_AI_TOKEN, "CLOUDFLARE_ACCOUNT_ID"] as const;
 const TWILIO = ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SERVICE_SID"] as const;
 
+export const MARKETING_CACHE_CASE_ID = "LT-MKT-05";
+export const MARKETING_CACHE_TEST_NAME = "LT-MKT-05 isolates preview, provider, and contact cache entries and routes four zero-token tasks";
+export const MARKETING_PAYOUT_CASE_ID = "LT-MKT-19";
+export const MARKETING_PAYOUT_TEST_NAMES = [
+  "LT-MKT-19 checks city hiring, adult screening, FTC disclosure, and New York likeness release",
+  ...[
+    "billing-disarmed", "provider-unconfigured", "destination-revoked", "contract-unverified",
+    "unarmed-low-tier", "creator-proof-kind-mismatch", "legacy-queued-needs-reconciliation",
+    "provider-definitively-refused", "provider-missing-receipt", "provider-mismatched-receipt", "provider-confirmed",
+  ].map(scenario => `LT-MKT-19 proof payout requires a confirmed live receipt (${scenario}, spec/marketingPolicy.md)`),
+  "LT-MKT-19 concurrent verified proofs dispatch at most one payout (spec/marketingPolicy.md)",
+  "LT-MKT-19 an uncertain payout retains exposure across restart and UTC reset until verified readback",
+] as const;
+
+export function isMarketingPostgresReceiptProbe(
+  key: ProbeKey,
+): key is "marketing_cache_acceptance" | "marketing_payout_acceptance" {
+  return key === "marketing_cache_acceptance" || key === "marketing_payout_acceptance";
+}
+
 export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
   // ======================== CORE (LT-CORE-01 .. LT-CORE-34) ========================
   def({
@@ -1587,16 +1607,20 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     probeKey: "marketing_live_probe",
   }),
   def({
-    id: "LT-MKT-05",
+    id: MARKETING_CACHE_CASE_ID,
     suite: "mkt",
     title: "Cross-Contact Cache Isolation & Deterministic Router",
     mode: "AUTO-LIVE",
-    phase: 1,
-    requiresEnv: [LLM_KEY],
-    optionalEnv: ["LIVE_TEST_MARKETING_URL"],
-    estimatedMaxUsd: 0.05,
-    cleanupNote: "Verifies distinct promptCacheKey isolation between Contact A and Contact B.",
-    probeKey: "marketing_live_probe",
+    phase: 3,
+    requiresEnv: [],
+    requiresPostgres: true,
+    cleanupNote: "The local test drops its isolated database. Remove the staged synthetic contacts and their test records after verification.",
+    probeKey: "marketing_cache_acceptance",
+    checklist: [
+      "Record the staging revision and use synthetic adult contacts with delivery and billing adapters disabled.",
+      "Send the same prompt and channel for two contacts using real Surplus gpt-6-luna. Record one cache miss per contact, then zero tokens and cost on each same-contact replay. Verify the trajectory and cost ledger rows.",
+      "Record the expected decisions for CHECK_STOP, SCREEN_APPLICANT, LINT_SCRIPT and CLASSIFY_VIP with zero provider requests.",
+    ],
   }),
   def({
     id: "LT-MKT-06",
@@ -1785,20 +1809,21 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     ],
   }),
   def({
-    id: "LT-MKT-19",
+    id: MARKETING_PAYOUT_CASE_ID,
     suite: "mkt",
     title: "Crowdsourcing Proof -> Sandbox Fiat Payout",
     mode: "SEMI-AUTO",
-    phase: 4,
-    requiresEnv: ["STRIPE_SECRET_KEY", "LIVE_TEST_MARKETING_URL"],
-    requiresMarketingUrl: true,
-    requiresLiveSendLock: true,
-    estimatedMaxUsd: 0,
+    phase: 3,
+    requiresEnv: [],
+    requiresPostgres: true,
     mutating: true,
-    cleanupNote: "Use Stripe test/sandbox key (sk_test_...) only.",
-    probeKey: "manual_checklist_probe",
+    cleanupNote: "The local fixture drops its test database. Remove the sandbox task and proof records after staged verification.",
+    probeKey: "marketing_payout_acceptance",
     checklist: [
-      "Verify CA AB5 block on 1099_direct street team for SF and execute sandbox payout with sk_test_ key.",
+      "Run the named local Marketing HTTP and Postgres cases for city hiring, adult screening, FTC and New York likeness, and payout receipt and concurrency.",
+      "In approved isolated Marketing staging, use an adult test worker and a verified, versioned test funding and destination binding for Stripe sk_test_ or Tremendous sandbox only.",
+      "Submit two verified proofs concurrently for the same task. Record one confirmed sandbox payment, one ledger entry, and no duplicate debit.",
+      "Remove the sandbox task and proof records. Record the staging build, redacted payment and ledger evidence, and cleanup in the manual notes.",
     ],
   }),
   def({

@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import * as Schema from "effect/Schema";
 import { AgentLifecycleManager } from "../../apps/marketing/src/agent-lifecycle.ts";
 import { marketingLeakAllowlist } from "../../apps/marketing/src/constants.ts";
 import { createMarketingLeakGuard } from "../../apps/marketing/src/policy.ts";
@@ -22,8 +23,10 @@ import {
 } from "../../packages/core/src/llm.ts";
 import { rankVenuesForMatch, rerankTopVenuesWithLLM } from "../../packages/core/src/venues.ts";
 import { llmUnderstand } from "../../packages/network/src/extract.ts";
+import { MARKETING_CACHE_TEST_NAME, MARKETING_PAYOUT_TEST_NAMES } from "./manifest.ts";
 import { mcpProtocolMatrixProbe } from "./mcp-protocol.ts";
 import { photoScreenLiveProbe } from "./photo-screen.ts";
+import { checkTcpPort, localPostgresPort } from "./preflight.ts";
 import { assertNotProductionMutation, redactText, selectStagedUpdateHandoffSite } from "./safety.ts";
 import type {
   CaseDefinition,
@@ -1238,6 +1241,65 @@ const e2eConnectorProbe: ProbeHandler = async ctx => {
   };
 };
 
+const readMarketingTestReport = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  testResults: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    assertionResults: Schema.Array(Schema.Struct({ title: Schema.String, status: Schema.String })),
+  })),
+})));
+
+async function marketingPostgresAcceptance(
+  ctx: ProbeContext,
+  testNames: readonly string[],
+  scope: string,
+  details: Record<string, unknown>,
+): Promise<ProbeResult> {
+  const port = localPostgresPort(ctx.env);
+  if (port === undefined || !await checkTcpPort("127.0.0.1", port)) {
+    return {
+      status: "blocked",
+      summary: "Use a running local test Postgres on a valid OBSERVATORY_PG_PORT other than 54329.",
+    };
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "network-marketing-qualification-"));
+  try {
+    const reportPath = join(dir, "vitest.json");
+    const testFile = "apps/marketing/test/marketing.integration.test.ts";
+    const testNamePattern = testNames.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+    const proc = runSubprocess(process.execPath, [
+      "node_modules/vitest/vitest.mjs", "run", "--configLoader", "runner", "--no-cache",
+      "--project", "integration", "--maxWorkers=1", "--reporter=json", "--outputFile", reportPath,
+      "--testNamePattern", `(?:${testNamePattern})$`, testFile,
+    ], ctx.cwd, {
+      PATH: ctx.env.PATH,
+      HOME: ctx.env.HOME,
+      USER: ctx.env.USER,
+      TMPDIR: ctx.env.TMPDIR,
+      OBSERVATORY_PG_PORT: String(port),
+      LIVE_TEST_EXISTING_POSTGRES_ONLY: "1",
+    });
+    const reports = proc.exitCode === 0 && existsSync(reportPath)
+      ? readMarketingTestReport(readFileSync(reportPath, "utf8")).testResults : [];
+    const assertions = reports.find(report => report.name === resolve(ctx.cwd, testFile))?.assertionResults;
+    const passedTitles = assertions?.filter(test => test.status === "passed").map(test => test.title) ?? [];
+    const passed = passedTitles.length === testNames.length && testNames.every(name => passedTitles.includes(name));
+    return {
+      status: passed ? "manual_pending" : "failed",
+      summary: passed
+        ? `The named Marketing HTTP and Postgres ${scope} passed. Record the staging evidence before sign-off.`
+        : `The named Marketing ${scope} did not pass (exit ${proc.exitCode}).`,
+      command: proc.commandLine,
+      exitCode: proc.exitCode,
+      needsScriptReview: !passed,
+      checklist: ctx.caseDef.checklist,
+      details: passed ? details : undefined,
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const securitySuiteProbe: ProbeHandler = async ctx => {
   const proc = runSubprocess("pnpm", ["run", "security"], ctx.cwd, ctx.env, 600_000);
   const passed = proc.exitCode === 0;
@@ -1301,6 +1363,12 @@ export const PROBE_REGISTRY: Record<ProbeKey, ProbeHandler> = {
   staged_mcp_protocol_matrix: mcpProtocolMatrixProbe,
   chatgpt_connector_checklist: manualChecklistProbe,
   marketing_live_probe: marketingLiveProbe,
+  marketing_cache_acceptance: ctx => marketingPostgresAcceptance(
+    ctx, [MARKETING_CACHE_TEST_NAME], "cache test", { verifiedTest: MARKETING_CACHE_TEST_NAME },
+  ),
+  marketing_payout_acceptance: ctx => marketingPostgresAcceptance(
+    ctx, MARKETING_PAYOUT_TEST_NAMES, "city, proof, and payout tests", { verifiedTests: [...MARKETING_PAYOUT_TEST_NAMES] },
+  ),
   e2e_connector_probe: e2eConnectorProbe,
   security_suite_probe: securitySuiteProbe,
   manual_checklist_probe: manualChecklistProbe,

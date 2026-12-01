@@ -25,6 +25,7 @@ import {
 } from "../src/agent-lifecycle.ts";
 import { CrowdsourcingEngine } from "../src/crowdsourcing.ts";
 import { DeviceBridge, type ExecFn } from "../src/devices/bridge.ts";
+import type { FiatPayoutTransport } from "../src/fiat-payout.ts";
 import { createNetworkCoreBridge, recordContactOptOut } from "../src/network-bridge.ts";
 import type { PlatformChannelHealth, PlatformDraftResult, ReportRiskEvaluationResult } from "../src/platform-playbooks.ts";
 import { keyedContactHash } from "../src/policy.ts";
@@ -62,7 +63,7 @@ async function runAdmin<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
 }
 
 async function createIsolatedMarketingDb(): Promise<string> {
-  await devPgUp();
+  if (process.env.LIVE_TEST_EXISTING_POSTGRES_ONLY !== "1") await devPgUp();
   await runAdmin(async (sql) => {
     const exists = await sql`select 1 from pg_database where datname = ${TEST_DB_NAME}`;
     if (!exists.length) await sql.unsafe(`create database ${TEST_DB_NAME}`);
@@ -1377,6 +1378,263 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
     TEST_TIMEOUT,
   );
 
+  test("LT-MKT-19 checks city hiring, adult screening, FTC disclosure, and New York likeness release", async () => {
+    const streetTeam = { role: "street_fliering", budgetCents: 25_000 };
+    const nyc = await api<{ packet: { city: string; craigslistPost: { filterToken: string } } }>(
+      "POST", "/api/hiring-packet", { ...streetTeam, city: "nyc" },
+    );
+    expect(nyc).toMatchObject({
+      status: 200,
+      data: { packet: { city: "nyc", craigslistPost: { filterToken: "NYC 18+ CONFIRMED" } } },
+    });
+    const sf = await api("POST", "/api/hiring-packet", { ...streetTeam, city: "sf" });
+    expect(sf).toMatchObject({
+      status: 403,
+      data: { code: "CITY_COMPLIANCE_BLOCKED", error: expect.stringContaining("direct 1099 hiring is blocked") },
+    });
+    const london = await api("POST", "/api/hiring-packet", { ...streetTeam, city: "london" });
+    expect(london).toMatchObject({
+      status: 403,
+      data: { code: "CITY_COMPLIANCE_BLOCKED", error: expect.stringContaining("Free Printed Matter Distribution Licence") },
+    });
+    const agency = await api("POST", "/api/hiring-packet", {
+      ...streetTeam, role: "agency_booking", city: "london", boroughLicenceRef: "CAMDEN-S3A-2026-001",
+    });
+    expect(agency).toMatchObject({ status: 200, data: { packet: { city: "london" } } });
+
+    const campaign = await store.createCampaign({
+      slug: "lt-mkt-19-proof-compliance", name: "Local proof compliance", appId: "ntwrk",
+      city: "nyc", billingArmed: true, status: "active",
+    });
+    const worker = await api<{ human: { id: string } }>("POST", "/api/humans", {
+      handleOrEmailHmac: "lt-mkt-19-adult-proof-worker", displayLabel: "Local applicant fixture",
+      channel: "email", role: "creator", city: "nyc",
+    });
+    expect(worker.status).toBe(201);
+    const workerId = worker.data.human.id;
+    const engine = new CrowdsourcingEngine({ store, clock, bridge: createNetworkCoreBridge({ sql, clock }) });
+    const filterToken = nyc.data.packet.craigslistPost.filterToken;
+    expect(await engine.screenApplicantReply({
+      humanId: workerId,
+      replyText: `${filterToken}. I take the subway to Union Square and have event promo experience. I have a portfolio clip.`,
+      statedAge: 25, city: "nyc", filterToken,
+    })).toMatchObject({ decision: "auto_hire", passed: true });
+    expect(await store.getHuman(workerId)).toMatchObject({ lowestAge: 25 });
+
+    const created = await api<{ task: { id: string } }>("POST", "/api/tasks", {
+      campaignId: campaign.id, tier: 4, taskKind: "creator_video", city: "nyc",
+      title: "Synthetic creator proof", briefText: "Local proof compliance", vendorChannel: "creator_direct",
+      assigneeHumanId: workerId, assigneeAgeYears: 25, amountCents: 1_000, payoutRail: "fiat_stripe", status: "hired",
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.data.task.id;
+    const proof = {
+      taskId, proofKind: "creator_video", evidenceUrl: "https://www.youtube.com/watch?v=synthetic-local-proof",
+      ftcDisclosed: true, likenessReleaseOk: true, geoTimeValid: true, verifiedSignupsCount: 1, workerAge: 25,
+      authorizePayout: false,
+    };
+    for (const { flags, reason } of [
+      { flags: { ftcDisclosed: false }, reason: "missing_ftc_disclosure" },
+      { flags: { likenessReleaseOk: false }, reason: "missing_ny_likeness_release" },
+    ]) {
+      const result = await api<{ proof: { id: string } }>("POST", "/api/proofs", { ...proof, ...flags });
+      expect(result).toMatchObject({
+        status: 400, data: { approved: false, payoutAuthorized: false, rejectionReason: reason },
+      });
+      expect(await store.getProof(result.data.proof.id)).toMatchObject({ verdict: "rejected" });
+    }
+    expect(await api("POST", "/api/proofs", proof)).toMatchObject({
+      status: 201, data: { approved: true, payoutAuthorized: false, task: { status: "proof_verified" } },
+    });
+    expect(await sql`select 1 from marketing.budget_ledger where task_id = ${taskId}`).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  async function fixtureFiatStore(workerId: string, bound = true): Promise<PgMarketingStore> {
+    await sql`update marketing.humans set contract_signed = true, contract_signed_at = now() where id = ${workerId}`;
+    return new PgMarketingStore(sql, {
+      clock, hashKey: TEST_PLATFORM_HASH_KEY,
+      verifiedFiatDestinations: (input) => bound && input.workerId === workerId && input.rail === "fiat_stripe"
+        ? {
+            ...input, version: "verified-fixture-v1", realm: "sandbox", providerAccount: "local-provider-account",
+            fundingRef: "local-treasury", destinationRef: "local-verified-destination",
+          }
+        : null,
+    });
+  }
+
+  test.each([
+    { scenario: "billing-disarmed", live: false, mode: "unconfigured", paid: true, pending: false },
+    { scenario: "provider-unconfigured", live: true, mode: "unconfigured", paid: false, pending: false },
+    { scenario: "destination-revoked", live: true, mode: "revoked", paid: false, pending: false },
+    { scenario: "contract-unverified", live: true, mode: "unsigned", paid: false, pending: false },
+    { scenario: "unarmed-low-tier", live: true, mode: "low-tier", paid: false, pending: false },
+    { scenario: "creator-proof-kind-mismatch", live: true, mode: "proof-kind", paid: false, pending: false },
+    { scenario: "legacy-queued-needs-reconciliation", live: true, mode: "legacy", paid: false, pending: false },
+    { scenario: "provider-definitively-refused", live: true, mode: "no_effect", paid: false, pending: false },
+    { scenario: "provider-missing-receipt", live: true, mode: "unknown", paid: false, pending: true },
+    { scenario: "provider-mismatched-receipt", live: true, mode: "mismatch", paid: false, pending: true },
+    { scenario: "provider-confirmed", live: true, mode: "settled", paid: true, pending: false },
+  ] as const)("LT-MKT-19 proof payout requires a confirmed live receipt ($scenario, spec/marketingPolicy.md)", async ({ scenario, live, mode, paid, pending }) => {
+    const campaign = await store.createCampaign({
+      slug: `proof-payout-receipt-${scenario}`, name: "Local proof payout receipt", appId: "ntwrk",
+      city: "nyc", billingArmed: mode !== "low-tier", riskDial: mode === "low-tier" ? "lockdown" : "conservative", status: "active",
+    });
+    const worker = await store.upsertHuman({
+      handleOrEmailHmac: `proof-payout-receipt:${scenario}`, displayLabel: "Local adult creator",
+      channel: "email", role: "creator", city: "nyc", lowestAge: 30,
+    });
+    const task = await store.createTask({
+      campaignId: campaign.id, tier: mode === "low-tier" ? 2 : 4, taskKind: "creator_video", city: "nyc",
+      title: "Synthetic creator proof", briefText: "Local receipt control", vendorChannel: "creator_direct",
+      assigneeHumanId: worker.id, assigneeAgeYears: 30, amountCents: 1_000, payoutRail: "fiat_stripe",
+      status: mode === "legacy" ? "payout_queued" : "hired",
+    });
+    const env = { MARKETING_LIVE_BILLING: live ? "1" : "0" };
+    let providerRequests = 0;
+    const fiatPayoutTransport: FiatPayoutTransport | undefined = mode === "unconfigured" ? undefined : {
+      dispatch: async (claim) => {
+        providerRequests++;
+        if (mode === "unknown") throw new Error("Fixture lost the response");
+        if (mode === "no_effect") return { kind: mode, claim, externalRef: "tr_local_refusal" };
+        return {
+          kind: "settled", claim: mode === "mismatch" ? { ...claim, fundingRef: "unmatched-treasury" } : claim,
+          externalRef: "tr_local_proof",
+        };
+      },
+      lookup: async () => ({ kind: "unknown" }),
+    };
+    const fiatStore = mode === "unconfigured" || mode === "unsigned" ? store : await fixtureFiatStore(worker.id, mode !== "revoked");
+    const listener = await createMarketingServer({
+      store: fiatStore, clock, env, fiatPayoutTransport, deviceBridge, port: 0, hostname: "127.0.0.1", token: "local-proof-receipt-fixture",
+    });
+    try {
+      const proof = {
+        taskId: task.id, proofKind: mode === "proof-kind" ? "street_shift" : "creator_video",
+        evidenceUrl: "https://www.youtube.com/watch?v=synthetic-local-proof",
+        ftcDisclosed: true, geoTimeValid: true, verifiedSignupsCount: 1, likenessReleaseOk: true, workerAge: 30,
+      };
+      const submissions: { status: number; body: unknown }[] = [];
+      for (let attempt = 0; attempt < (pending || !paid ? 2 : 1); attempt++) {
+        const response = await fetch(`${listener.url}/api/proofs`, {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${listener.token}` },
+          body: JSON.stringify(proof),
+        });
+        submissions.push({ status: response.status, body: await response.json() });
+      }
+      expect(providerRequests).toBe(["unconfigured", "revoked", "unsigned", "low-tier", "proof-kind", "legacy"].includes(mode) ? 0 : 1);
+      const externalRef = live ? "tr_local_proof" : null;
+      const status = paid ? "paid" : pending || mode === "legacy" ? "payout_queued" : "proof_verified";
+      expect(await sql`select amount_cents, external_ref from marketing.budget_ledger where task_id = ${task.id}`)
+        .toEqual(paid ? [{ amount_cents: 1_000, external_ref: externalRef }] : []);
+      expect(await store.getCampaign(campaign.id)).toMatchObject({
+        spentCents: paid ? 1_000 : 0, reservedCents: pending ? 1_000 : 0,
+      });
+      expect((await store.getTask(task.id))?.status).toBe(status);
+      for (const submission of submissions) {
+        expect(submission).toMatchObject({
+          status: paid || pending ? 201 : 403,
+          body: { approved: true, payoutAuthorized: paid, task: { status },
+            ...(pending ? { payoutPending: true } : paid ? {} : { payoutError: expect.stringMatching(/^FIAT_PAYOUT_/) }) },
+        });
+      }
+    } finally {
+      await listener.stop();
+    }
+  }, TEST_TIMEOUT);
+
+  test("LT-MKT-19 concurrent verified proofs dispatch at most one payout (spec/marketingPolicy.md)", async () => {
+    const campaign = await store.createCampaign({
+      slug: "proof-payout-single-dispatch", name: "Proof payout single dispatch", appId: "ntwrk",
+      city: "nyc", billingArmed: true, status: "active",
+    });
+    const worker = await store.upsertHuman({
+      handleOrEmailHmac: "proof-payout-single-dispatch", displayLabel: "Local adult creator",
+      channel: "email", role: "creator", city: "nyc", lowestAge: 30,
+    });
+    const task = await store.createTask({
+      campaignId: campaign.id, tier: 4, taskKind: "creator_video", city: "nyc",
+      title: "Synthetic creator proof", briefText: "Local single dispatch control", vendorChannel: "creator_direct",
+      assigneeHumanId: worker.id, assigneeAgeYears: 30, amountCents: 1_000, payoutRail: "fiat_stripe", status: "hired",
+    });
+    const firstDispatch = Promise.withResolvers<void>();
+    const secondDispatch = Promise.withResolvers<void>();
+    const releaseReplies = Promise.withResolvers<void>();
+    const providerKeys: string[] = [];
+    const env = { MARKETING_LIVE_BILLING: "1" };
+    const fiatStore = await fixtureFiatStore(worker.id);
+    const fiatPayoutTransport: FiatPayoutTransport = {
+      dispatch: async (claim) => {
+        const key = claim.correlation;
+        const received = providerKeys.push(key);
+        if (received === 1) firstDispatch.resolve();
+        if (received === 2) secondDispatch.resolve();
+        await releaseReplies.promise;
+        return { kind: "settled", claim, externalRef: `tr_local_single_dispatch_${received}` };
+      },
+      lookup: async () => ({ kind: "unknown" }),
+    };
+    const listener = await createMarketingServer({
+      store: fiatStore, clock, env, fiatPayoutTransport, deviceBridge, port: 0, hostname: "127.0.0.1", token: "local-proof-dispatch-fixture",
+    });
+    const submit = (proofLabel: string) => fetch(`${listener.url}/api/proofs`, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${listener.token}` },
+      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({
+        taskId: task.id, proofKind: "creator_video", evidenceUrl: `https://www.youtube.com/watch?v=proof-${proofLabel}`,
+        checkinMediaHashes: [`sha256-local-dispatch-${proofLabel}`],
+        ftcDisclosed: true, geoTimeValid: true, verifiedSignupsCount: 1, likenessReleaseOk: true, workerAge: 30,
+      }),
+    });
+    const submissions: Promise<Response>[] = [];
+    try {
+      const first = submit("first");
+      submissions.push(first);
+      await Promise.race([
+        firstDispatch.promise,
+        first.then((response) => { throw new Error(`Initial verified proof returned ${response.status} before dispatch`); }),
+      ]);
+      const second = submit("second");
+      submissions.push(second);
+      await Promise.race([secondDispatch.promise, second]);
+      const readCommits = () => sql`
+        select amount_cents, external_ref from marketing.budget_ledger
+        where task_id = ${task.id} and entry_type = 'commit'
+      `;
+      expect(await readCommits()).toEqual([]);
+      expect(await store.getCampaign(campaign.id)).toMatchObject({ reservedCents: 1_000, spentCents: 0 });
+      expect(await store.getTask(task.id)).toMatchObject({ status: "payout_queued" });
+      const heldClaim = await store.readPendingFiatPayout(task.id);
+      if (!heldClaim) throw new Error("Expected the durable payout claim before dispatch.");
+      const review = await fetch(`${listener.url}/api/proofs/${heldClaim.proofId}/review`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${listener.token}` },
+        body: JSON.stringify({ verdict: "rejected" }),
+      });
+      expect(review.status).toBe(403);
+      expect(await review.json()).toMatchObject({ code: "FIAT_PAYOUT_PROOF_FIXED" });
+      expect(await store.getProof(heldClaim.proofId)).toMatchObject({ verdict: "verified" });
+      const readback = new CrowdsourcingEngine({ store: fiatStore, clock, env, fiatPayoutTransport });
+      expect(await readback.reconcileFiatPayout(task.id)).toMatchObject({ kind: "pending", task: { status: "payout_queued" } });
+      const proofRows = await sql`
+        select verifier_verdict, evidence_url from marketing.proofs where task_id = ${task.id} order by evidence_url
+      `;
+      expect(proofRows).toEqual([
+        { verifier_verdict: "verified", evidence_url: "https://www.youtube.com/watch?v=proof-first" },
+        { verifier_verdict: "verified", evidence_url: "https://www.youtube.com/watch?v=proof-second" },
+      ]);
+      releaseReplies.resolve();
+      const responses = await Promise.all(submissions);
+      const commits = await readCommits();
+      expect(commits).toEqual([{ amount_cents: 1_000, external_ref: expect.stringMatching(/^tr_local_single_dispatch_[12]$/) }]);
+      expect((await store.getCampaign(campaign.id))?.spentCents).toBe(1_000);
+      expect((await store.getTask(task.id))?.status).toBe("paid");
+      expect(providerKeys, `Intercepted calls=${providerKeys.length}, distinct correlations=${new Set(providerKeys).size}, verified proofs=${proofRows.length}, commits=${commits.length}, HTTP=${responses.map((response) => response.status).join(",")}`).toHaveLength(1);
+    } finally {
+      releaseReplies.resolve();
+      await Promise.allSettled(submissions);
+      await listener.stop();
+    }
+  }, TEST_TIMEOUT);
+
   test.each([
     { source: "email", phone: null },
     { source: "intake-phone", phone: "+12125550161" },
@@ -2235,36 +2493,12 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
   );
 
   test(
-    "14. Multi-City Discovery + Legal Guardrails (CA AB5 / London Schedule 3A) + CTE Attribution Overview",
+    "14. Multi-City Discovery + CTE Attribution Overview",
     async () => {
       // Multi-city configs available via /api/cities
       const citiesRes = await api<{ cities: Array<{ code: string }> }>("GET", "/api/cities");
       expect(citiesRes.status).toBe(200);
       expect(citiesRes.data.cities.length).toBe(7);
-
-      // CA AB5 blocks direct 1099 street fliering in SF; London blocks without Schedule 3A boroughLicenceRef
-      const sfBlocked = await api<{ code: string }>("POST", "/api/hiring-packet", {
-        role: "street_fliering",
-        city: "sf",
-        budgetCents: 25_000,
-      });
-      expect(sfBlocked.status).toBe(403);
-
-      const londonBlocked = await api<{ code: string }>("POST", "/api/hiring-packet", {
-        role: "street_fliering",
-        city: "london",
-        budgetCents: 25_000,
-      });
-      expect(londonBlocked.status).toBe(403);
-
-      // Agency booking (W-2 / PAYE agency mode) is allowed in both SF & London
-      const londonAgency = await api<{ packet: { city: string } }>("POST", "/api/hiring-packet", {
-        role: "agency_booking",
-        city: "london",
-        budgetCents: 25_000,
-        boroughLicenceRef: "CAMDEN-S3A-2026-001",
-      });
-      expect(londonAgency.status).toBe(200);
 
       // Parallel discovery dedupes NYC DOHMH + HN + YouTube RSS
       const disc = await api<{
@@ -2439,7 +2673,8 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
             return new Response(JSON.stringify({ sid: "CA_VOICE_888" }), { status: 201 });
           }
           if (u.pathname.startsWith("/tremendous/")) {
-            return new Response(JSON.stringify({ order: { id: "ord_trem_55" } }), { status: 200 });
+            const order = body.includes("tremendous-missing-receipt") ? {} : { id: "ord_trem_55" };
+            return Response.json({ order });
           }
           return new Response(JSON.stringify({ ok: true }), { status: 200 });
         },
@@ -2590,16 +2825,17 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
         expect(captured.some((c) => c.path.endsWith("/Calls.json"))).toBe(true);
 
         // 6. Tremendous payout with funding_source_id and reward.products
+        const tremInput = {
+          rail: "tremendous" as const,
+          recipientId: "u-trem",
+          recipientName: "Jordan",
+          recipientEmail: "jordan@example.com",
+          amountCents: 2_500,
+          memo: "SoHo shift payout",
+        };
         const tremRes = await reg.execute(
           "payouts",
-          {
-            rail: "tremendous",
-            recipientId: "u-trem",
-            recipientName: "Jordan",
-            recipientEmail: "jordan@example.com",
-            amountCents: 2_500,
-            memo: "SoHo shift payout",
-          },
+          tremInput,
           {
             campaignId: liveCamp.id,
             idempotencyKey: "live-trem-1",
@@ -2616,6 +2852,14 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
         };
         expect(tremBody.payment?.funding_source_id).toBe("fs_nyc_01");
         expect(Array.isArray(tremBody.reward?.products)).toBe(true);
+        const incompleteKey = "tremendous-missing-receipt";
+        const incomplete = await reg.execute("payouts", tremInput, {
+          campaignId: liveCamp.id,
+          idempotencyKey: incompleteKey,
+          spend: spendAuthFromCampaign(liveCamp, 2_500, { tier: 4 }),
+        });
+        expect(await sql`select external_ref from marketing.budget_ledger where idempotency_key = ${incompleteKey}`).toEqual([]);
+        expect(incomplete).toMatchObject({ ok: false, externalRef: null });
       } finally {
         await mockVendorServer.stop();
       }
@@ -4782,4 +5026,151 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
     },
     TEST_TIMEOUT,
   );
+
+  test("LT-MKT-19 an uncertain payout retains exposure across restart and UTC reset until verified readback", async () => {
+    const campaign = await store.createCampaign({
+      slug: "proof-payout-recovery", name: "Proof payout recovery", appId: "ntwrk",
+      city: "nyc", billingArmed: true, status: "active", dailyCapCents: 2_000,
+    });
+    const worker = await store.upsertHuman({
+      handleOrEmailHmac: "proof-payout-recovery", displayLabel: "Local adult creator",
+      channel: "email", role: "creator", city: "nyc", lowestAge: 30,
+    });
+    const createTask = () => store.createTask({
+      campaignId: campaign.id, tier: 4, taskKind: "creator_video", city: "nyc",
+      title: "Synthetic creator proof", briefText: "Local recovery control", vendorChannel: "creator_direct",
+      assigneeHumanId: worker.id, assigneeAgeYears: 30, amountCents: 1_000, payoutRail: "fiat_stripe", status: "hired",
+    });
+    const original = await createTask();
+    const nextTask = await createTask();
+    const ordinarySpend = { campaignId: campaign.id, adapterId: "fixture", tier: 4 } as const;
+    await store.authorizeSpend({ ...ordinarySpend, amountCents: 500, idempotencyKey: "prior-day-reserve", entryType: "reserve" });
+    await store.authorizeSpend({ ...ordinarySpend, amountCents: 500, idempotencyKey: "prior-day-commit", entryType: "commit" });
+    const env = { MARKETING_LIVE_BILLING: "1" };
+    const fiatStore = await fixtureFiatStore(worker.id);
+    let posts = 0;
+    let lookups = 0;
+    const fiatPayoutTransport: FiatPayoutTransport = {
+      dispatch: async () => {
+        posts++;
+        throw new Error("Fixture accepted the request and lost the response.");
+      },
+      lookup: async (claim) => {
+        lookups++;
+        return { kind: "settled", claim, externalRef: "tr_local_recovered" };
+      },
+    };
+    const start = (serviceStore: PgMarketingStore) => createMarketingServer({
+      store: serviceStore, clock, env, fiatPayoutTransport, deviceBridge,
+      port: 0, hostname: "127.0.0.1", token: "local-proof-recovery-fixture",
+    });
+    const submit = async (listener: Awaited<ReturnType<typeof start>>, taskId: string, evidence: string) => {
+      const response = await fetch(`${listener.url}/api/proofs`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${listener.token}` },
+        body: JSON.stringify({
+          taskId, proofKind: "creator_video", evidenceUrl: `https://www.youtube.com/watch?v=${evidence}`,
+          ftcDisclosed: true, geoTimeValid: true, verifiedSignupsCount: 1, likenessReleaseOk: true, workerAge: 30,
+          payoutIdempotencyKey: evidence,
+        }),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const listener = await start(fiatStore);
+    try {
+      expect(await submit(listener, original.id, "recovery-original")).toMatchObject({
+        status: 201, body: { payoutPending: true, payoutAuthorized: false, task: { status: "payout_queued" } },
+      });
+    } finally {
+      await listener.stop();
+    }
+    const carried = await store.readPendingFiatPayout(original.id);
+    expect(carried?.correlation).toMatch(/^fiat-task:/);
+    expect(carried?.correlation).not.toBe("recovery-original");
+    await expect(store.updateTask(original.id, { amountCents: 500 })).rejects.toMatchObject({ code: "FIAT_PAYOUT_EXISTS" });
+    await expect(store.markTaskPaid(original.id, { adapterId: "fixture", idempotencyKey: "wrong-settlement" }))
+      .rejects.toMatchObject({ code: "FIAT_PAYOUT_EXISTS" });
+    await expect(store.authorizeSpend({
+      campaignId: campaign.id, adapterId: "fixture", idempotencyKey: "wrong-release",
+      tier: 4, amountCents: 1_000, entryType: "release",
+    })).rejects.toMatchObject({ code: "INSUFFICIENT_RESERVE" });
+    await expect(store.authorizeSpend({
+      campaignId: campaign.id, taskId: original.id, adapterId: "fixture", idempotencyKey: "wrong-commit",
+      tier: 4, amountCents: 1_000, entryType: "commit",
+    })).rejects.toMatchObject({ code: "FIAT_PAYOUT_EXISTS" });
+    const tasklessSpend = { campaignId: campaign.id, adapterId: "fixture", tier: 4, amountCents: 1_000 } as const;
+    await expect(store.authorizeSpend({
+      ...tasklessSpend, idempotencyKey: "wrong-refund", entryType: "refund",
+    })).rejects.toMatchObject({ code: "INSUFFICIENT_SETTLED_SPEND" });
+    await expect(store.authorizeSpend({
+      ...tasklessSpend, idempotencyKey: "wrong-reserve-commit", entryType: "commit", fromReserve: true,
+    })).rejects.toMatchObject({ code: "INSUFFICIENT_RESERVE" });
+    await expect(store.authorizeSpend({
+      ...tasklessSpend, idempotencyKey: "taskless-over-cap", entryType: "commit",
+    })).rejects.toMatchObject({ code: "BUDGET_CAP_EXCEEDED" });
+
+    currentNow += 86_400_000;
+    await store.resetDailyCounters();
+    expect(await store.getCampaign(campaign.id)).toMatchObject({ spentCents: 500, reservedCents: 1_500, dailySpentCents: 1_000 });
+    const { entry: sameWindowReserve } = await store.authorizeSpend({
+      ...ordinarySpend, amountCents: 300, idempotencyKey: "same-window-reserve", entryType: "reserve",
+    });
+    const { entry: sameWindowCommit } = await store.authorizeSpend({
+      ...ordinarySpend, amountCents: 200, idempotencyKey: "same-window-commit", entryType: "commit",
+    });
+    await store.authorizeSpend({
+      ...ordinarySpend, amountCents: 300, idempotencyKey: "same-window-release",
+      entryType: "release", adjustsEntryId: sameWindowReserve.id,
+    });
+    await store.authorizeSpend({
+      ...ordinarySpend, amountCents: 200, idempotencyKey: "same-window-refund",
+      entryType: "refund", adjustsEntryId: sameWindowCommit.id,
+    });
+    await expect(store.authorizeSpend({
+      ...ordinarySpend, amountCents: 1, idempotencyKey: "duplicate-window-credit",
+      entryType: "refund", adjustsEntryId: sameWindowCommit.id,
+    })).rejects.toMatchObject({ code: "INVALID_BUDGET_ADJUSTMENT" });
+    expect((await store.getCampaign(campaign.id))?.dailySpentCents).toBe(1_000);
+    const { entry: todayCommit } = await store.authorizeSpend({
+      ...ordinarySpend, amountCents: 1_000, idempotencyKey: "today-commit", entryType: "commit",
+    });
+    await store.authorizeSpend({ ...ordinarySpend, amountCents: 500, idempotencyKey: "prior-day-release", entryType: "release" });
+    await store.authorizeSpend({ ...ordinarySpend, amountCents: 500, idempotencyKey: "prior-day-refund", entryType: "refund" });
+    await expect(store.authorizeSpend({
+      ...ordinarySpend, amountCents: 100, idempotencyKey: "ambiguous-refund",
+      entryType: "refund", adjustsEntryId: todayCommit.id,
+    })).rejects.toMatchObject({ code: "INVALID_BUDGET_ADJUSTMENT" });
+    expect(await store.listCampaigns()).toContainEqual(
+      expect.objectContaining({ id: campaign.id, reservedCents: 1_000, dailySpentCents: 2_000 }),
+    );
+    expect(await store.getOverview(campaign.id)).toMatchObject({ budget: { reservedCents: 1_000, dailySpentCents: 2_000 } });
+    const restartedStore = await fixtureFiatStore(worker.id);
+    const restarted = await start(restartedStore);
+    try {
+      expect(await submit(restarted, original.id, "recovery-repeat")).toMatchObject({
+        status: 201, body: { payoutPending: true, payoutAuthorized: false },
+      });
+      expect(await submit(restarted, nextTask.id, "recovery-new-utc-day")).toMatchObject({
+        status: 403, body: { payoutAuthorized: false, payoutError: "BUDGET_CAP_EXCEEDED" },
+      });
+      expect(await store.readPendingFiatPayout(original.id)).toEqual(carried);
+      expect(await store.readPendingFiatPayout(nextTask.id)).toBeNull();
+      expect(posts).toBe(1);
+
+      await store.updateCampaign(campaign.id, { billingArmed: false, riskDial: "lockdown" });
+      const reconciliation = new CrowdsourcingEngine({
+        store: restartedStore, clock, env: { MARKETING_LIVE_BILLING: "0" }, fiatPayoutTransport,
+      });
+      expect(await reconciliation.reconcileFiatPayout(original.id)).toMatchObject({
+        kind: "paid", task: { status: "paid" }, entry: { externalRef: "tr_local_recovered", amountCents: 1_000 },
+        campaign: { spentCents: 2_000, reservedCents: 0, dailySpentCents: 2_000 },
+      });
+      expect(await reconciliation.reconcileFiatPayout(original.id)).toBeNull();
+      expect({ posts, lookups }).toEqual({ posts: 1, lookups: 1 });
+      expect(await store.listBudgetEntries({ taskId: original.id })).toEqual([
+        expect.objectContaining({ entryType: "commit", externalRef: "tr_local_recovered", amountCents: 1_000 }),
+      ]);
+    } finally {
+      await restarted.stop();
+    }
+  }, TEST_TIMEOUT);
 });

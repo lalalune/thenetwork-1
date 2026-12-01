@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setup as setupMcp } from "../../packages/mcp/test/harness.ts";
 import { runCli } from "./cli.ts";
-import { LIVE_TEST_MANIFEST, USER_CREDENTIAL_MANIFEST, getCaseById, manifestSummary } from "./manifest.ts";
+import { LIVE_TEST_MANIFEST, MARKETING_PAYOUT_TEST_NAMES, USER_CREDENTIAL_MANIFEST, getCaseById, manifestSummary } from "./manifest.ts";
 import { isEnvRequirementSatisfied, runPreflight } from "./preflight.ts";
 import {
   MEMOIZABLE_PROBE_KEYS,
@@ -29,6 +29,7 @@ import {
 } from "./safety.ts";
 import {
   createEmptyState,
+  effectiveCheckpointStatus,
   loadState,
   markManualCase,
   readCaseLog,
@@ -38,7 +39,7 @@ import {
   selectRunnableCases,
   writeCaseLog,
 } from "./state.ts";
-import { PHASE_NUMBERS, PROBE_KEYS, SUITE_NAMES } from "./types.ts";
+import { PHASE_NUMBERS, PROBE_KEYS, SUITE_NAMES, type CaseLog } from "./types.ts";
 
 const tempDirs: string[] = [];
 
@@ -179,6 +180,118 @@ describe("live-test manifest integrity", () => {
     expect(summary.bySuite.ext).toBe(24);
     expect(summary.bySuite.mkt).toBe(26);
     expect(USER_CREDENTIAL_MANIFEST.length).toBeGreaterThanOrEqual(30);
+  });
+});
+
+describe("LT-MKT-05 dedicated cache isolation", () => {
+  it("reopens generic health results and requires its named local receipt before staging sign-off", () => {
+    const def = getCaseById("LT-MKT-05")!;
+    const state = createEmptyState();
+    recordCaseResult(state, { ...def, phase: 1, probeKey: "marketing_live_probe" }, {
+      status: "passed",
+      memoizedFromCaseId: "LT-MKT-01",
+    });
+    expect(selectRunnableCases([def], state, { phase: 3 }).run).toEqual([def]);
+    expect(isMemoizableProbeKey(def.probeKey)).toBe(false);
+    expect(() => markManualCase(state, def, "pass", "Legacy health response")).toThrow("local cache test");
+
+    const logFile = writeCaseLog(makeTempDir(), {
+      id: def.id,
+      suite: def.suite,
+      phase: def.phase,
+      mode: def.mode,
+      probeKey: def.probeKey,
+      startedAt: "2026-12-01T00:00:00.000Z",
+      finishedAt: "2026-12-01T00:00:01.000Z",
+      durationMs: 1000,
+      status: "manual_pending",
+      summary: "Local cache isolation test passed.",
+      exitCode: 0,
+      safety: { allowlistChecks: 0, canaryLeaks: 0, minorContacts: 0, liveSendBlocked: 0 },
+      details: {
+        verifiedTest: "LT-MKT-05 isolates preview, provider, and contact cache entries and routes four zero-token tasks",
+      },
+    });
+    recordCaseResult(state, def, { status: "manual_pending", logFile });
+    expect(() => markManualCase(state, def, "pass", " ")).toThrow("staging evidence");
+    expect(markManualCase(state, def, "pass", "Staged build and redacted live receipt verified").status).toBe("manual_passed");
+    expect(selectRunnableCases([def], state).run).toEqual([]);
+
+    rmSync(logFile);
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+  });
+
+  it.each(["LT-MKT-05", "LT-MKT-19"])("%s requires loopback Postgres even when a database URL is configured", async (id) => {
+    const def = getCaseById(id)!;
+    const env = { OBSERVATORY_PG_PORT: "54329", NETWORK_DATABASE_URL: "postgres://example.invalid/test" };
+    const preflight = await runPreflight([def], { env });
+    expect(preflight.cases[0]).toMatchObject({
+      classification: "blocked",
+      reasons: [expect.stringContaining("local test Postgres")],
+    });
+    const result = await PROBE_REGISTRY[def.probeKey]({
+      caseDef: def,
+      env,
+      cwd: process.cwd(),
+      remainingBudgetUsd: 0,
+      remainingRequests: 0,
+    });
+    expect(result).toMatchObject({ status: "blocked", summary: expect.stringContaining("local test Postgres") });
+  });
+});
+
+describe("LT-MKT-19 local payout acceptance", () => {
+  it("runs in Phase 3 without provider credentials", async () => {
+    const def = getCaseById("LT-MKT-19")!;
+    expect(def).toMatchObject({
+      mode: "SEMI-AUTO", phase: 3, probeKey: "marketing_payout_acceptance",
+      requiresEnv: [], estimatedMaxUsd: 0,
+    });
+    expect(isMemoizableProbeKey(def.probeKey)).toBe(false);
+    const preflight = await runPreflight([def], {
+      env: { OBSERVATORY_PG_PORT: "54335" }, phase: 3, postgresReachableOverride: true,
+    });
+    expect(preflight.cases[0]).toMatchObject({ classification: "ready", missingEnv: [] });
+    expect(selectRunnableCases([def], createEmptyState(), { phase: 4 }).run).toEqual([]);
+  });
+
+  it("reopens old passes and requires all named local cases plus staging notes", () => {
+    const def = getCaseById("LT-MKT-19")!;
+    const state = createEmptyState();
+    const dir = makeTempDir();
+    for (const old of [
+      { status: "passed", probeKey: "marketing_live_probe" },
+      { status: "manual_passed", probeKey: "manual_checklist_probe" },
+    ] as const) {
+      const checkpoint = recordCaseResult(state, { ...def, phase: 4, probeKey: old.probeKey }, {
+        status: old.status, manualNotes: "Legacy evidence",
+      });
+      expect(effectiveCheckpointStatus(checkpoint)).toBe("manual_pending");
+      expect(checkpoint.status).toBe(old.status);
+      expect(selectRunnableCases([def], state, { phase: 3 }).run).toEqual([def]);
+      expect(() => markManualCase(state, def, "pass", "Sandbox receipt")).toThrow("local city, proof, and payout tests");
+    }
+
+    const names = [...MARKETING_PAYOUT_TEST_NAMES];
+    expect(new Set(names).size).toBe(14);
+    const log: CaseLog = {
+      id: def.id, suite: def.suite, phase: def.phase, mode: def.mode, probeKey: def.probeKey,
+      startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "2026-12-01T00:00:01.000Z", durationMs: 1000,
+      status: "manual_pending", summary: "Local payout tests passed.", exitCode: 0,
+      safety: { allowlistChecks: 0, canaryLeaks: 0, minorContacts: 0, liveSendBlocked: 0 },
+    };
+    const incomplete = writeCaseLog(dir, { ...log, details: { verifiedTests: names.slice(1) } });
+    recordCaseResult(state, def, { status: "manual_pending", logFile: incomplete });
+    expect(() => markManualCase(state, def, "pass", "Sandbox receipt")).toThrow("named local");
+    const complete = writeCaseLog(dir, { ...log, details: { verifiedTests: names } });
+    recordCaseResult(state, def, { status: "manual_pending", logFile: complete });
+    expect(() => markManualCase(state, def, "pass", " ")).toThrow("staging evidence");
+    const signedOff = markManualCase(state, def, "pass", "Approved staging sandbox payment, ledger and cleanup");
+    expect(effectiveCheckpointStatus(signedOff)).toBe("manual_passed");
+    expect(effectiveCheckpointStatus({ ...signedOff, manualNotes: " " })).toBe("manual_pending");
+    expect(selectRunnableCases([def], state).run).toEqual([]);
+    rmSync(complete);
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
   });
 });
 
