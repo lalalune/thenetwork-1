@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { MARKETING_CACHE_CASE_ID, MARKETING_CACHE_TEST_NAME } from "./manifest.ts";
+import { MARKETING_CACHE_TEST_NAME, MARKETING_PAYOUT_TEST_NAMES, getCaseById, isMarketingPostgresReceiptProbe } from "./manifest.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
 import type {
   CaseCheckpoint,
@@ -219,9 +219,10 @@ export function markManualCase(
   if (def.probeKey === "chatgpt_connector_checklist" && outcome === "pass" && !notes.trim()) {
     throw new Error("LT-MCP-06 requires evidence notes for the revised ChatGPT connector checklist.");
   }
-  if (def.probeKey === "marketing_cache_acceptance" && outcome === "pass") {
-    if (!hasMarketingCacheReceipt(state.cases[def.id])) {
-      throw new Error(`${def.id} requires its named local cache test before sign-off.`);
+  if (isMarketingPostgresReceiptProbe(def.probeKey) && outcome === "pass") {
+    if (!hasMarketingPostgresReceipt(def, state.cases[def.id])) {
+      const scope = def.probeKey === "marketing_cache_acceptance" ? "cache test" : "city, proof, and payout tests";
+      throw new Error(`${def.id} requires its named local ${scope} before sign-off.`);
     }
     if (!notes.trim()) {
       throw new Error(`${def.id} requires staging evidence notes before sign-off.`);
@@ -243,9 +244,10 @@ export function markManualCase(
 }
 
 export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined): CaseStatus | undefined {
-  if (checkpoint?.id === MARKETING_CACHE_CASE_ID &&
+  const def = checkpoint && getCaseById(checkpoint.id);
+  if (def && isMarketingPostgresReceiptProbe(def.probeKey) &&
     (checkpoint.status === "passed" || checkpoint.status === "manual_passed") &&
-    (checkpoint.status !== "manual_passed" || !checkpoint.manualNotes?.trim() || !hasMarketingCacheReceipt(checkpoint))) {
+    (checkpoint.status !== "manual_passed" || !checkpoint.manualNotes?.trim() || !hasMarketingPostgresReceipt(def, checkpoint))) {
     return "manual_pending";
   }
   if (checkpoint?.id === "LT-CORE-10" && checkpoint.probeKey !== "photo_screen_live" &&
@@ -264,15 +266,21 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
   return checkpoint?.status;
 }
 
-function hasMarketingCacheReceipt(checkpoint: CaseCheckpoint | undefined): boolean {
-  if (checkpoint?.probeKey !== "marketing_cache_acceptance" || !checkpoint.logFile || checkpoint.memoizedFromCaseId) {
+function hasMarketingPostgresReceipt(def: CaseDefinition, checkpoint: CaseCheckpoint | undefined): boolean {
+  if (checkpoint?.probeKey !== def.probeKey || checkpoint.phase !== def.phase ||
+    !checkpoint.logFile || checkpoint.memoizedFromCaseId) {
     return false;
   }
   try {
     const log = readCaseLog(checkpoint.logFile);
-    return log?.id === MARKETING_CACHE_CASE_ID && log.probeKey === checkpoint.probeKey &&
-      log.phase === 3 && log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId &&
-      log.details?.verifiedTest === MARKETING_CACHE_TEST_NAME;
+    if (log?.id !== def.id || log.probeKey !== def.probeKey || log.phase !== def.phase ||
+      log.status !== "manual_pending" || log.exitCode !== 0 || log.memoizedFromCaseId) {
+      return false;
+    }
+    if (def.probeKey === "marketing_cache_acceptance") return log.details?.verifiedTest === MARKETING_CACHE_TEST_NAME;
+    const names = log.details?.verifiedTests;
+    return Array.isArray(names) && names.length === MARKETING_PAYOUT_TEST_NAMES.length &&
+      MARKETING_PAYOUT_TEST_NAMES.every(name => names.includes(name));
   } catch {
     return false;
   }
