@@ -6,7 +6,7 @@ import { noShowPingLateMin } from "../../core/src/generated/meetupArrival.ts";
 import { interruptionFeedbackPrefix } from "../src/interruption-feedback.ts";
 import { canBeMatched } from "../../core/src/policy.ts";
 import { cleanPhrase } from "../../core/src/smsCopy.ts";
-import { RESCHEDULE_QUEUE_PREFIX, rescheduleNoticeCurrent, rescheduleUpdateKey, rescheduleUpdatePrefix } from "../src/rescheduling.ts";
+import { RESCHEDULE_QUEUE_PREFIX, rescheduleNoticeCurrent, rescheduleOfferKey, rescheduleUpdateKey, rescheduleUpdatePrefix } from "../src/rescheduling.ts";
 import { OutboundQueue, WAITING, type AppChecks, type ClaimCheck, type MessageKind, type QueueRow, type RecipientCheck } from "../../blooio/src/outbound-queue.ts";
 import { ChannelSendError, type Clock, type ChannelAdapter as ProviderAdapter, type StatusUpdate } from "../../blooio/src/types.ts";
 import type { NetworkRuntime } from "./runtime.ts";
@@ -37,6 +37,7 @@ import { lockPublicEventContact, publicEventContactAdmission } from "./public-ev
 import { lockPeerOpportunityContact, peerOpportunityContactRestricted } from "./peer-opportunity-admission.ts";
 import { approvedVenueBookingLink, venueBookingNoticeBase, venueBookingNoticeKey } from "../src/venue-booking-link.ts";
 import { friendsPlanOfferedWindows, friendsPlanProbeDeliveryKey, friendsPlanTimeOptions } from "../src/friends-plan-time-choice.ts";
+import { BOOKING_GAP } from "../src/plans.ts";
 import { localDateParts, NY, tzForCity } from "../src/outreach.ts";
 
 /** The apps' own domains: the Network's fixed copy names them ("you're in friends.help and peon.biz"), so the contact check allows them. */
@@ -52,7 +53,12 @@ async function rescheduleAdmission(tx: SQL, row: QueueRow, runtimeId: string, no
   if (!booking) return refused;
   const accepted = new Set(booking.status.filter(([, status]) => status === "yes").map(([id]) => id));
   const roster = [...new Set(booking.participants.filter(id => accepted.has(id)))].sort();
-  return rescheduleNoticeCurrent({ ...booking, current: booking.stage === "scheduled" }, roster, row.memberId, row.id, now)
+  const draft = booking.reschedule;
+  const bookedNearProposed = !!draft && row.id === rescheduleOfferKey(draft, row.memberId) && saved.state.opps.some(opp =>
+    opp.id !== booking.id && opp.stage === "scheduled" && opp.meetingAt !== undefined
+    && Math.abs(opp.meetingAt - draft.proposedAt) < BOOKING_GAP
+    && opp.status.some(([id, status]) => status === "yes" && roster.includes(id)));
+  return rescheduleNoticeCurrent({ ...booking, current: booking.stage === "scheduled" }, roster, row.memberId, row.id, now, !bookedNearProposed)
     ? { ok: true } : refused;
 }
 
