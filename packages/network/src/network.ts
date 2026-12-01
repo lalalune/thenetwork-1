@@ -655,17 +655,28 @@ export function classifyVenueRejection(body: string): VenueRejectionReason {
   return "bare_no";
 }
 
-function bookedVenueObjection(body: string, yn: string): VenueRejectionReason | undefined {
-  const reason = classifyVenueRejection(body);
-  if (reason === "bare_no" || reason === "bad_time") return undefined;
-  const t = body.trim().toLowerCase();
-  const hasObjectionCue = yn === "no" || /\b(?:not|no|don'?t|do not|can'?t|cannot|won'?t|avoid|instead|somewhere|other|rather|prefer|skip|switch|change|too|quieter|closer|cheaper|different|less|more|hate|dislike)\b/.test(t);
-  if (reason === "red_line") return extractRedLineTags(body).length > 0 || hasObjectionCue ? "red_line" : undefined;
-  if (reason === "already_been") return yn === "yes" && !hasObjectionCue ? undefined : "already_been";
-  if (reason === "too_far") return /\b(?:too far|way too far|closer|other side|across town|long commute|long trip|somewhere closer|different (?:area|neighborhood|spot|place)|far from)\b/.test(t) || (hasObjectionCue && /\bfar\b/.test(t)) ? "too_far" : undefined;
-  if (reason === "price") return /\b(?:too pricey|pricey|too expensive|expensive|cheaper|less expensive|overpriced|budget|too fancy|cost too much|can'?t afford|more affordable|lower budget)\b/.test(t) ? "price" : undefined;
-  if (reason === "wrong_vibe") return /\b(?:too loud|too noisy|quieter|somewhere quiet|more quiet|not feeling|too crowded|too packed|more chill|more casual|cozier|different vibe|wrong vibe|not a bar|coffee instead|tea instead|instead of a bar|rather do|prefer|too stuffy|bar-y|somewhere else)\b/.test(t) ? "wrong_vibe" : undefined;
-  return undefined;
+function withoutNegatedVenueComplaints(t: string): string {
+  return t
+    .replace(/(?:\b\w+n['’]t|\bnot|\bnever|\bno)\s+(?:too\s+|very\s+|really\s+|so\s+|that\s+)?(?:far|loud|noisy|expensive|pricey|crowded|packed|fancy|stuffy|familiar)\b/g, " ")
+    .replace(/(?:\b\w+n['’]t|\bnot|\bnever)\s+(?:been|gone|went)\s+there\b/g, " ");
+}
+
+function readVenueObjection(body: string) {
+  const text = withoutNegatedVenueComplaints(body.trim().toLowerCase());
+  return { body, text, reason: classifyVenueRejection(text), explicitSwap: VENUE_SWAP_INTENT_RX.test(text) };
+}
+
+type VenueObjection = ReturnType<typeof readVenueObjection>;
+
+function admitsBookedVenueObjection({ body, text, reason }: VenueObjection, yn: ReturnType<typeof consentOf>["answer"]): boolean {
+  if (reason === "bare_no" || reason === "bad_time") return false;
+  const hasObjectionCue = yn === "no" || /\b(?:not|no|don'?t|do not|can'?t|cannot|won'?t|avoid|instead|somewhere|other|rather|prefer|skip|switch|change|too|quieter|closer|cheaper|different|less|more|hate|dislike)\b/.test(text);
+  if (reason === "red_line") return extractRedLineTags(body).length > 0 || hasObjectionCue;
+  if (reason === "already_been") return /\b(?:already been|been there|went there|just went|go there all the time|too familiar)\b/.test(text) && !(yn === "yes" && !hasObjectionCue);
+  if (reason === "too_far") return /\b(?:too far|way too far|closer|other side|across town|long commute|long trip|somewhere closer|different (?:area|neighborhood|spot|place)|far from)\b/.test(text) || (hasObjectionCue && /\bfar\b/.test(text));
+  if (reason === "price") return /\b(?:too pricey|pricey|too expensive|expensive|cheaper|less expensive|overpriced|budget|too fancy|cost too much|can'?t afford|more affordable|lower budget)\b/.test(text);
+  if (reason === "wrong_vibe") return /\b(?:too loud|too noisy|quieter|somewhere quiet|more quiet|not feeling|too crowded|too packed|more chill|more casual|cozier|different vibe|wrong vibe|not a bar|coffee instead|tea instead|instead of a bar|rather do|prefer|too stuffy|bar-y|somewhere else)\b/.test(text);
+  return false;
 }
 
 /**
@@ -1673,7 +1684,7 @@ export class ConsentNetwork implements NetworkUnderTest {
     const c = classify(trimmed);
     if (c.abuse.length || c.minorSignal || c.statedAge !== undefined || c.pitchSlap) return false;
     if ((c.kind === "block" || c.kind === "report" || c.kind === "cancel") && !c.desireId && !c.tags.length) return true;
-    if (aw?.kind === "booked" && bookedVenueObjection(trimmed, consentOf(trimmed).answer) !== undefined) return true;
+    if (aw?.kind === "booked" && admitsBookedVenueObjection(readVenueObjection(trimmed), consentOf(trimmed).answer)) return true;
     if (trimmed.length > 50) return false;
     if (ConsentNetwork.BARE_CONSENT_RE.test(trimmed)) return true;
     const structured = !!aw && SHORT_CIRCUIT_AWAITING.has(String(aw.kind));
@@ -2165,10 +2176,9 @@ export class ConsentNetwork implements NetworkUnderTest {
         aw = undefined;
       } else {
         const yn = this.yesNoOf(body);
-        const venueObj = !msg.reaction && !cancellation && !o.workIntro && !o.seat && !o.publicEventRevision && !o.plan?.eventId
-          ? bookedVenueObjection(body, yn)
-          : undefined;
-        if (venueObj && this.handleBookedVenueObjection(m, o, body, venueObj, now)) return;
+        const venueObjection = readVenueObjection(body);
+        if (!msg.reaction && !cancellation && !o.workIntro && !o.seat && !o.publicEventRevision && !o.plan?.eventId
+          && admitsBookedVenueObjection(venueObjection, yn) && this.handleBookedVenueObjection(m, o, venueObjection, now)) return;
         // spec/opportunityLifecycle.md, "A number-swap refusal does not decline the booked meeting"
         const declines = bookedTextDeclines(bookingText, cancellation !== undefined || c.kind === "cancel" || yn === "no");
         const confirms = yn === "yes" || c.kind === "ack";
@@ -2183,8 +2193,8 @@ export class ConsentNetwork implements NetworkUnderTest {
           }
         }
         if (!checkIn && directBookingReply && !o.plan && !o.workIntro && !o.seat && !o.publicEventRevision && o.meetingAt !== undefined && o.meetingAt > now
-          && !cancellation && !CANCEL_INTENT_OVERRIDE_RX.test(bookingText) && VENUE_SWAP_INTENT_RX.test(bookingText)
-          && this.handleBookedVenueObjection(m, o, body, classifyVenueRejection(body), now)) return;
+          && !cancellation && !CANCEL_INTENT_OVERRIDE_RX.test(bookingText) && venueObjection.explicitSwap
+          && this.handleBookedVenueObjection(m, o, venueObjection, now)) return;
         if (declines) {
           return this.handleDrop(m, o, true, !msg.reaction && bookedTextDeclines(bookingText, cancellation !== undefined || c.kind === "cancel" || consentOf(body).answer === "no"));
         }
@@ -2205,21 +2215,21 @@ export class ConsentNetwork implements NetworkUnderTest {
       && c.kind !== "people_request" && c.kind !== "plans_request" && c.kind !== "invite_friend" && c.kind !== "feedback_like"
       && !CANCEL_INTENT_OVERRIDE_RX.test(bookingText)) {
       const yn = this.yesNoOf(body);
-      const explicitSwap = VENUE_SWAP_INTENT_RX.test(bookingText);
+      const venueObjection = readVenueObjection(body);
       const placeRef = /\b(?:that|this|the)\s+(?:place|spot|venue|cafe|bar|restaurant|location)\b/i.test(body);
-      const venueObj = (explicitSwap || placeRef) ? bookedVenueObjection(body, yn) : undefined;
-      if (venueObj || explicitSwap) {
+      const directObjection = (venueObjection.explicitSwap || placeRef) && admitsBookedVenueObjection(venueObjection, yn);
+      if (directObjection || venueObjection.explicitSwap) {
         const matches: Opp[] = [];
         for (const o of this.opps.values()) {
           const startAt = o.meetingAt;
           if (!upcomingCancellationEligible(opportunityLifecycle(o), o.participants.includes(m.id),
             o.status.get(m.id) === "yes", startAt !== undefined && Number.isFinite(startAt), startAt ?? 0, now)) continue;
           if (o.workIntro || o.seat || o.publicEventRevision || o.plan?.eventId) continue;
-          if (!venueObj && o.plan) continue;
+          if (!directObjection && o.plan) continue;
           matches.push(o);
           if (matches.length === 2) break;
         }
-        if (matches.length === 1 && this.handleBookedVenueObjection(m, matches[0]!, body, venueObj ?? classifyVenueRejection(body), now)) return;
+        if (matches.length === 1 && this.handleBookedVenueObjection(m, matches[0]!, venueObjection, now)) return;
       }
     }
     if (aw?.kind === "checkin") {
@@ -12387,21 +12397,6 @@ export class ConsentNetwork implements NetworkUnderTest {
     });
   }
 
-  /** Stage 3: Deterministic-first rejection classification + bounded orthogonal pivot (max 3 pivots). */
-  pivotVenueSuggestion(
-    state: TopOneSuggestionState,
-    replyBody: string,
-    opts: PivotFilterOptions = {}
-  ): { reason: VenueRejectionReason; state: TopOneSuggestionState } {
-    const reason = classifyVenueRejection(replyBody);
-    const derivedOpts: PivotFilterOptions = {
-      ...opts,
-      ...(reason === "red_line" && /\b(?:sober|alcohol|bar|brewery|wine)\b/i.test(replyBody) ? { requireNoAlcohol: true } : {}),
-      ...(reason === "wrong_vibe" && /\b(?:loud|noisy|quiet)\b/i.test(replyBody) ? { requireLowNoise: true } : {}),
-    };
-    return { reason, state: rejectAndPivot(state, reason, derivedOpts) };
-  }
-
   private initTopOneSuggestionForBooked(
     o: Opp,
     bookedVenue: Pick<Venue, "id" | "name" | "neighborhood">,
@@ -12444,8 +12439,7 @@ export class ConsentNetwork implements NetworkUnderTest {
   private handleBookedVenueObjection(
     m: MemberState,
     o: Opp,
-    body: string,
-    reason: VenueRejectionReason,
+    { body, text, reason }: VenueObjection,
     now: number,
   ): boolean {
     if (o.meetingAt === undefined || now >= o.meetingAt) return false;
@@ -12517,19 +12511,21 @@ export class ConsentNetwork implements NetworkUnderTest {
     const derivedOpts: PivotFilterOptions = {
       ...(reason === "price" && state.current ? { maxPriceTier: Math.max(0, state.current.venue.priceTier - 1) } : {}),
       ...(preferNeighborhood ? { preferNeighborhood, city } : {}),
+      ...(reason === "red_line" && /\b(?:sober|alcohol|bar|brewery|wine)\b/.test(text) ? { requireNoAlcohol: true } : {}),
+      ...(reason === "wrong_vibe" && /\b(?:loud|noisy|quiet)\b/.test(text) ? { requireLowNoise: true } : {}),
     };
     const candidates = state.candidates.filter(({ venue }) => this.venueForPivot(venue.id, venue)?.status === "active");
-    const pivoted = this.pivotVenueSuggestion({ ...state, candidates }, body, derivedOpts);
-    o.venueSuggestion = pivoted.state;
+    const pivoted = rejectAndPivot({ ...state, candidates }, reason, derivedOpts);
+    o.venueSuggestion = pivoted;
     if (oldVenueId) this.venues.recordRejection(m.id, oldVenueId);
-    if (pivoted.state.action === "propose_next" && pivoted.state.current) {
-      const next = pivoted.state.current.venue;
+    if (pivoted.action === "propose_next" && pivoted.current) {
+      const next = pivoted.current.venue;
       o.venueId = next.id;
       o.venue = next.name;
       o.venueArea = next.neighborhood;
-      o.backupVenueId = pivoted.state.backup?.venue.id;
+      o.backupVenueId = pivoted.backup?.venue.id;
       this.venues.upsertVenue(next);
-      if (pivoted.state.backup?.venue) this.venues.upsertVenue(pivoted.state.backup.venue);
+      if (pivoted.backup?.venue) this.venues.upsertVenue(pivoted.backup.venue);
       this.meetups.registerMeetup({
         meetupId: o.id,
         app: this.app.id,
@@ -12543,9 +12539,9 @@ export class ConsentNetwork implements NetworkUnderTest {
         ...(next.address ? { venueAddress: next.address } : {}),
         ...(next.arrivalLandmark ? { arrivalLandmark: next.arrivalLandmark } : {}),
       });
-      this.ctx.log("venue_pivoted", { oppId: o.id, memberId: m.id, reason: pivoted.reason, pivotsUsed: pivoted.state.pivotsUsed, fromVenueId: oldVenueId ?? null, toVenueId: next.id });
-      this.ctx.log("venue_swapped", { oppId: o.id, memberId: m.id, fromVenueId: oldVenueId ?? null, toVenueId: next.id, reason: pivoted.reason });
-      this.send(m, this.copy.topOneVenueSuggestion(next.name, next.neighborhood, when, { pivot: pivoted.state.pivotsUsed, mode }), { type: "scheduling", proposalId: o.id }, "reply", { about: going });
+      this.ctx.log("venue_pivoted", { oppId: o.id, memberId: m.id, reason, pivotsUsed: pivoted.pivotsUsed, fromVenueId: oldVenueId ?? null, toVenueId: next.id });
+      this.ctx.log("venue_swapped", { oppId: o.id, memberId: m.id, fromVenueId: oldVenueId ?? null, toVenueId: next.id, reason });
+      this.send(m, this.copy.topOneVenueSuggestion(next.name, next.neighborhood, when, { pivot: pivoted.pivotsUsed, mode }), { type: "scheduling", proposalId: o.id }, "reply", { about: going });
       m.awaiting = { kind: "booked", oppId: o.id, at: now };
       for (const peerId of going) {
         if (peerId === m.id) continue;
@@ -12555,7 +12551,7 @@ export class ConsentNetwork implements NetworkUnderTest {
       }
       return true;
     }
-    this.ctx.log("venue_pivot_exhausted", { oppId: o.id, memberId: m.id, reason: pivoted.reason, pivotsUsed: pivoted.state.pivotsUsed });
+    this.ctx.log("venue_pivot_exhausted", { oppId: o.id, memberId: m.id, reason, pivotsUsed: pivoted.pivotsUsed });
     return askForSpot();
   }
 
