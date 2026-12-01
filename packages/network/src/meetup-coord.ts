@@ -5,6 +5,7 @@ import {
   evaluateNoShow,
   evaluateVenueQuarantine,
   formatBackupVenuePivot,
+  isNameOnlyVenueListing,
   isVenueAllAges,
   LeakGuard,
   MINUTE,
@@ -544,7 +545,7 @@ export class MeetupCoordinator {
           this.host.venues.quarantineVenue(meetup.activeVenueId, senderId, nowMs);
         }
         const backup = this.resolveBackupVenue(meetup.backupVenueId);
-        const teenSafeBackup = !!backup && backup.status === "active" && isVenueAllAges(backup);
+        const teenSafeBackup = !!backup && backup.status === "active" && isVenueAllAges(backup) && !isNameOnlyVenueListing(backup);
         const canPivot = evaluateBackupPivotV2(reportedClosed, reportedFull, teenSafeBackup, nowMs, meetup.startMs, meetup.pivoted);
         if (canPivot && backup) {
           const primaryName = this.resolveVenue(meetup.primaryVenueId, meetup).name;
@@ -615,7 +616,7 @@ export class MeetupCoordinator {
       const canPivot = canPivotBackup(
         reportedClosed,
         reportedFull,
-        !!backup && backup.status === "active",
+        !!backup && backup.status === "active" && !isNameOnlyVenueListing(backup),
         nowMs,
         meetup.startMs,
         meetup.pivoted,
@@ -865,7 +866,7 @@ export class MeetupCoordinator {
         meetup.preBriefSent = true;
         const v = this.resolveVenue(meetup.activeVenueId, meetup);
         const backup = meetup.backupVenueId ? this.host.venues.getVenue(meetup.backupVenueId) : undefined;
-        const backupNote = backup ? ` Backup: ${backup.name}.` : "";
+        const backupNote = backup && !isNameOnlyVenueListing(backup) ? ` Backup: ${backup.name}.` : "";
         const when = whenPhrase(meetup.startMs, tzForCity(meetup.city));
         for (const id of meetup.confirmed) {
           const rec = this.host.party(meetup.meetupId, id);
