@@ -312,14 +312,14 @@ describe("VenueManager intelligence", () => {
   test("teen venue ranking requires the all-ages mark from spec/friendIntroAge.md", () => {
     const at = Date.UTC(2026, 9, 8, 19);
     const vm = new VenueManager({ seedVenues: [] });
-    const source = ALL_SEED_VENUES.find(v => v.city === "sf" && v.neighborhood === "Mission" && v.allAges === true && v.alcoholOptional);
+    const source = ALL_SEED_VENUES.find(v => v.id === "sf-duboce-park-cafe");
     if (!source) throw new Error("Missing curated venue control");
     const unmarked: VenueRecord = { ...source, id: "unmarked-fixture-coffee", allAges: undefined };
     const verified: VenueRecord = { ...source, id: "verified-fixture-coffee" };
     vm.upsertVenue(unmarked);
     vm.upsertVenue(verified);
     const rank = (age: number, teenFriendAllowed: boolean) => vm.pickForMatch({
-      city: "sf", mode: "date", app: "friends", startMs: at, memberAreas: ["Mission"],
+      city: "sf", mode: "date", app: "friends", startMs: at, memberAreas: [source.neighborhood],
       members: [mPrefs("a", { age, drinksAlcohol: false }), mPrefs("b", { age, drinksAlcohol: false })],
       teenFriendAllowed,
     }, at).candidates.map(candidate => candidate.venue.id);
