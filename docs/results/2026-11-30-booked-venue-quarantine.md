@@ -33,7 +33,24 @@ preserved the exact saved suggestions and recorded the Garden Cafe objection
 without notifying the peer. The same objection after a successful read
 selected Next Cafe, with the original time and one neutral peer update.
 
-All 52 cases passed across the six venue, dispatch, and coordination test
+## Catalog changes to allergy evidence
+
+A booking can keep a candidate record from before the catalog corrects its
+dietary data. In two signed requests at `7e445ed7`, the first objection booked
+Garden Cafe and saved Next Cafe as the backup. PostgreSQL then cleared the
+food hall's severe-allergy flag while it remained active. The next objection
+still offered Next Cafe. This happened when the requester disclosed the
+allergy in that objection and when the service had already recorded it.
+
+The same requests now select Spare Cafe and keep the booked time. The service
+reloads the latest record for each known candidate and checks it against the
+current attendees' red lines before proposing or saving a replacement.
+The peer receives one neutral notice. A catalog-backed severe-allergy
+request requires an affirmative value in the current catalog. A cached
+provider-only record can still serve an ordinary request under the prior
+venue checks.
+
+All 54 cases passed across the six venue, dispatch, and coordination test
 files below, with zero skips. A fresh snapshot check matched all 284 generated
 TypeScript and VibeLang artifacts.
 

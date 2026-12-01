@@ -12465,7 +12465,8 @@ export class ConsentNetwork implements NetworkUnderTest {
       return true;
     };
     const oldVenueId = o.venueId;
-    if (this.venueRuntimeCtx.venueCatalog === null) {
+    const catalog = this.venueRuntimeCtx.venueCatalog;
+    if (catalog === null) {
       if (oldVenueId) this.venues.recordRejection(m.id, oldVenueId);
       return askForSpot();
     }
@@ -12483,14 +12484,24 @@ export class ConsentNetwork implements NetworkUnderTest {
         o.backupVenueId,
       );
     }
-    if (newRedLines.length || reason === "red_line") {
+    if (catalog || newRedLines.length || reason === "red_line") {
       const updatedPrefs = this.participantVenuePrefsOf(going).map(p => p.prefs);
       const teenFriendAllowed = o.teenRuleAt !== undefined;
-      const filteredCandidates = state.candidates.filter(c =>
-        c.venue.id === state!.current?.venue.id
-        || this.venueRecordPassesRedLines(c.venue, updatedPrefs, o.meetingAt!, tz, teenFriendAllowed));
+      const currentId = state.current?.venue.id;
+      const requiresCatalogAllergyEvidence = catalog !== undefined && updatedPrefs.some(p => p.severeAllergen);
+      const hasRequiredAllergyEvidence = (venue: VenueRecord) =>
+        !requiresCatalogAllergyEvidence || catalog?.get(venue.id)?.severeAllergenSafe === true;
+      const filteredCandidates = state.candidates.flatMap(candidate => {
+        if (candidate.venue.id === currentId) return [candidate];
+        const venue = catalog ? this.venueForPivot(candidate.venue.id, candidate.venue) : candidate.venue;
+        return venue && hasRequiredAllergyEvidence(venue)
+          && this.venueRecordPassesRedLines(venue, updatedPrefs, o.meetingAt!, tz, teenFriendAllowed)
+          ? [{ ...candidate, venue }] : [];
+      });
       if (filteredCandidates.length <= 1) {
-        const refreshed = this.proposeTopOneVenueFor(going, o.meetingAt, { city, venues: pool, mode, teenFriendAllowed, targetHobbies: o.tags });
+        const refreshed = this.proposeTopOneVenueFor(going, o.meetingAt, {
+          city, venues: pool.filter(hasRequiredAllergyEvidence), mode, teenFriendAllowed, targetHobbies: o.tags,
+        });
         const seenIds = new Set([...state.rejectedIds, ...state.visitedIds]);
         state = {
           ...state,

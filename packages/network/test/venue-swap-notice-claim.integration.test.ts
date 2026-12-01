@@ -17,6 +17,8 @@ test.skipIf(!pgAvailable).each([
   { outcome: "remembers the rejected venue after asking for a place or pause", replace: false, text: "Can we go somewhere else? This place is too expensive." },
   { outcome: "skips a quarantined candidate on a second signed objection", replace: true, recheck: "quarantine", text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
   { outcome: "can retry the second signed objection after a failed catalog read", replace: true, recheck: "outage", text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
+  { outcome: "uses the current food hall allergy flag for a newly disclosed allergy", replace: true, recheck: "new_allergy", text: "Could we meet somewhere else? I am strictly sober and only eat halal food." },
+  { outcome: "uses the current food hall allergy flag for an already recorded allergy", replace: true, recheck: "existing_allergy", text: "Could we meet somewhere else? I am strictly sober and only eat halal food. I have a severe peanut allergy." },
 ])("a private venue objection $outcome", async ({ replace, recheck, text }) => {
   const url = await migratedDb("venue_private_swap");
   const clock = new SimClock(Date.UTC(2026, 10, 16, 19));
@@ -62,10 +64,12 @@ test.skipIf(!pgAvailable).each([
     if (!booking || booking.stage !== "scheduled" || booking.meetingAt === undefined) throw new Error("Fixture pair is not booked");
     const meetingAt = booking.meetingAt;
     clock.set(meetingAt - 30 * MINUTE);
+    const allergyRecheck = recheck === "new_allergy" || recheck === "existing_allergy";
     const template: VenueRecord = {
       ...seedVenuesForCity("nyc")[0]!, id: "fixture-garden-cafe", name: "Garden Cafe", neighborhood: "Williamsburg",
-      address: "100 Test Avenue", lat: 40.7143, lng: -73.9573, category: "coffee_shop", priceTier: 1, ageMin: 0,
+      address: "100 Test Avenue", lat: 40.7143, lng: -73.9573, category: allergyRecheck ? "food_hall" : "coffee_shop", priceTier: 1, ageMin: 0,
       allAges: true, isBarOnly: false, isAlcoholCentric: false, alcoholOptional: true, halalFriendly: true,
+      severeAllergenSafe: allergyRecheck,
       lastVerifiedAt: clock.now(), hours: Array.from({ length: 7 }, (_, weekday) => ({ weekday, openMin: 0, closeMin: 1440 })),
     };
     const original = await rt.meetup.upsertVenue(replace
@@ -121,9 +125,17 @@ test.skipIf(!pgAvailable).each([
     if (second && third) {
       const suggestion = saved?.opps.find(opp => opp.id === oppId)?.venueSuggestion;
       expect(suggestion?.backup?.venue.id).toBe(second.id);
-      const followup = "Can we go somewhere else? It is too crowded there.";
+      const followup = recheck === "new_allergy"
+        ? "Can we go somewhere else? I have a severe peanut allergy."
+        : "Can we go somewhere else? It is too crowded there.";
       if (recheck === "quarantine") {
         expect((await rt.meetup.updateVenueStatus(second.id, "suspect_closed"))?.venue.status).toBe("suspect_closed");
+      } else if (allergyRecheck) {
+        expect(suggestion?.candidates.find(candidate => candidate.venue.id === second.id)?.venue.severeAllergenSafe).toBe(true);
+        expect(saved?.members.find(member => member.id === ids[0])?.learned.redLines?.includes("severe_allergen"))
+          .toBe(recheck === "existing_allergy");
+        expect(await rt.meetup.upsertVenue({ ...second, severeAllergenSafe: false }))
+          .toMatchObject({ status: "active", severeAllergenSafe: false });
       } else {
         const unavailable = vi.spyOn(rt.meetup, "venueCatalogSnapshot").mockRejectedValue(new Error("Synthetic catalog read failure"));
         clock.advance(MINUTE);
@@ -140,7 +152,7 @@ test.skipIf(!pgAvailable).each([
         expect(unchanged?.meetups?.meetups.find(meetup => meetup.meetupId === oppId)?.activeVenueId).toBe(replacement.id);
         expect(unchanged?.venues?.rejected.find(([memberId]) => memberId === ids[0])?.[1]).toContain(replacement.id);
       }
-      const expected = recheck === "quarantine" ? third : second;
+      const expected = recheck === "quarantine" || allergyRecheck ? third : second;
       clock.advance(MINUTE);
       const beforeSecond = sends.length;
       expect(await signedObjection("synthetic-private-venue-objection-after-recheck", followup))
