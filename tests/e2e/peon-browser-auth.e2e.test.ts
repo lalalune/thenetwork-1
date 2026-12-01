@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { pkceS256 } from "../../packages/mcp/src/util.ts";
 import { APPS } from "../../packages/platform/src/apps.ts";
-import { newPhone, pgAvailable, REDIRECT, startStack, VERIFIER, webJoin, type Stack } from "./harness.ts";
+import { Browser, newPhone, pgAvailable, REDIRECT, startStack, VERIFIER, webJoin, type Stack } from "./harness.ts";
 
 const timeoutMs = 120_000;
 const playwright = process.env.PLAYWRIGHT_MODULE;
@@ -47,6 +47,7 @@ describe.skipIf(!pgAvailable || !playwright)("Peon built browser authentication 
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     return {
+      context,
       page,
       async close(recording: string) {
         const video = page.video();
@@ -203,6 +204,109 @@ describe.skipIf(!pgAvailable || !playwright)("Peon built browser authentication 
         await page.getByRole("heading", { name: "Allow this assistant?" }).waitFor();
         if (evidence) await page.screenshot({ path: join(evidence, "peon-oauth-second-number.png") });
       } finally { await close("peon-oauth-code"); }
+    } finally { await browser.close(); }
+  }, timeoutMs);
+
+  test("LT-SITE-08 reauthenticates, refuses an occupied number, and changes and restores the phone in Chromium", async () => {
+    const [current, replacement, occupied] = [newPhone(), newPhone(), newPhone()];
+    const joined = await webJoin(stack, "peon", current, { age: 30, firstName: "Rae" });
+    expect(joined.res.status).toBe(200);
+    expect((await webJoin(stack, "peon", occupied, { age: 29, firstName: "Maya" })).res.status).toBe(200);
+    const person = await stack.svc.accounts.personFor(current);
+    const other = await stack.svc.accounts.personFor(occupied);
+    if (!person || !other) throw new Error("The local accounts were not enrolled");
+    stack.clock.advance(11 * 60_000);
+
+    const browser = await openBrowser();
+    try {
+      const { context, close, page } = await openPage(browser);
+      try {
+        await context.addCookies([...joined.b.jar].map(([name, value]) => ({ name, value, url: origin, httpOnly: true })));
+        const opened = await page.goto(`${origin}/phone`);
+        expect(opened?.status()).toBe(200);
+        const newNumber = page.getByLabel("New mobile number");
+        const step = (name: string) => page.locator(`[data-phone-step="${name}"]`);
+        const submit = async (path: string, name: string) => {
+          const response = page.waitForResponse(posted(path));
+          await page.getByRole("button", { name, exact: true }).click();
+          return response;
+        };
+        const start = async (phone: string) => {
+          await newNumber.fill(phone.slice(2));
+          return submit("/api/me/phone/start", "Send code");
+        };
+        const confirm = async (phone: string) => {
+          const code = stack.otp.last(phone);
+          if (!code) throw new Error("The synthetic change code was not issued");
+          await page.getByLabel("Code").fill(code);
+          return submit("/api/me/phone/confirm", "Change number");
+        };
+        const session = async () => {
+          const currentSession = new Browser();
+          for (const { name, value } of await context.cookies(origin)) currentSession.jar.set(name, value);
+          if (!currentSession.jar.get("sid_peon")) throw new Error("Peon did not set a browser session");
+          return currentSession;
+        };
+
+        await step("PhoneNewNumber").waitFor();
+        const stale = await start(replacement);
+        expect(stale.status()).toBe(403);
+        expect(await stale.json()).toMatchObject({ error: "reauth" });
+        await step("PhoneSignIn").getByRole("alert").waitFor();
+        expect(stack.otp.last(replacement)).toBeUndefined();
+        if (evidence) await page.screenshot({ path: join(evidence, "peon-phone-reauth.png") });
+        await page.getByLabel("Mobile number", { exact: true }).fill(current.slice(2));
+        expect((await submit("/api/auth/otp/start", "Text me a code")).status()).toBe(200);
+        const oldCode = stack.otp.last(current);
+        if (!oldCode) throw new Error("The synthetic sign-in code was not issued");
+        await page.getByLabel("Code").fill(oldCode);
+        expect((await submit("/api/auth/otp/verify", "Continue")).status()).toBe(200);
+        await step("PhoneNewNumber").waitFor();
+        const beforeMove = await session();
+
+        const countBefore = stack.otp.sent.length;
+        const same = await start(current);
+        expect(same.status()).toBe(400);
+        expect(await same.json()).toMatchObject({ error: "same_number" });
+        await step("PhoneNewNumber").getByRole("alert").waitFor();
+        expect(stack.otp.sent).toHaveLength(countBefore);
+
+        expect((await start(occupied)).status()).toBe(200);
+        const conflict = await confirm(occupied);
+        expect(conflict.status()).toBe(409);
+        expect(await conflict.json()).toMatchObject({ error: "number_in_use" });
+        await step("PhoneNewNumber").getByRole("alert").waitFor();
+        if (evidence) await page.screenshot({ path: join(evidence, "peon-phone-in-use.png") });
+        expect(await stack.svc.accounts.personFor(occupied)).toMatchObject({ id: other.id });
+        expect(await stack.svc.accounts.personFor(current)).toMatchObject({ id: person.id });
+
+        expect((await start(replacement)).status()).toBe(200);
+        expect((await confirm(replacement)).status()).toBe(200);
+        await step("PhoneDone").waitFor();
+        const afterMove = await session();
+        expect(afterMove.jar.get("sid_peon") === beforeMove.jar.get("sid_peon")).toBe(false);
+        expect((await stack.site("peon", "/api/me", { browser: beforeMove })).status).toBe(401);
+        const moved = await page.request.get(`${origin}/api/me`);
+        expect(moved.status()).toBe(200);
+        expect(await moved.json()).toMatchObject({ membership: { firstName: "Rae" } });
+        expect(await stack.svc.accounts.personFor(replacement)).toMatchObject({ id: person.id });
+        expect(await stack.svc.accounts.personFor(current)).toBeUndefined();
+        if (evidence) await page.screenshot({ path: join(evidence, "peon-phone-changed.png") });
+
+        stack.clock.advance(31_000);
+        await page.reload();
+        await step("PhoneNewNumber").waitFor();
+        expect((await start(current)).status()).toBe(200);
+        expect((await confirm(current)).status()).toBe(200);
+        await step("PhoneDone").waitFor();
+        expect((await stack.site("peon", "/api/me", { browser: afterMove })).status).toBe(401);
+        expect((await page.request.get(`${origin}/api/me`)).status()).toBe(200);
+        expect(await stack.svc.accounts.personFor(current)).toMatchObject({ id: person.id });
+        expect(await stack.svc.accounts.personFor(replacement)).toBeUndefined();
+        expect(stack.otp.sent.slice(countBefore).map(({ e164, app }) => [e164, app])).toEqual([
+          [occupied, "peon"], [replacement, "peon"], [current, "peon"],
+        ]);
+      } finally { await close("peon-phone-change"); }
     } finally { await browser.close(); }
   }, timeoutMs);
 });
