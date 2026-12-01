@@ -11,6 +11,7 @@ import { fileAt } from "../../../packages/core/src/runtime/files.ts";
 import { installPendingPlatformStopQueue } from "../../../packages/core/src/runtime/platform-suppression.ts";
 import { SQL, lockDatabaseMigrations } from "../../../packages/core/src/runtime/postgres.ts";
 import {
+  APOLLO_SETTLEMENT_KEY_PREFIX,
   DEFAULT_DAILY_CAP_CENTS,
   DEFAULT_DAILY_OUTREACH_CAP,
   DEFAULT_DAILY_TURN_CAP,
@@ -1033,7 +1034,7 @@ export interface MarketingStore {
   ): Promise<ApolloCreditLedgerEntry>;
   getApolloCreditUsage(nowMs: number): Promise<ApolloCreditUsageSummary>;
   holdApolloCredit(input: ApolloCreditHoldInput): Promise<ApolloCreditAdmission>;
-  settleApolloCredit(id: string, credits: 0 | 1, cache?: EnrichmentCacheEntry): Promise<void>;
+  settleApolloCredit(id: string, credits: 0 | 1, cache?: EnrichmentCacheEntry, coreCostApp?: BrandAppId): Promise<void>;
   recordPlatformInteraction(
     input: Omit<PlatformInteractionRecord, "id" | "createdAt">,
   ): Promise<PlatformInteractionRecord>;
@@ -3931,7 +3932,7 @@ export class MemoryMarketingStore implements MarketingStore {
       costCents: credits * held.costCents,
       cacheHit: false,
       dryRun: false,
-      idempotencyKey: `apollo:settled:${id}`,
+      idempotencyKey: `${APOLLO_SETTLEMENT_KEY_PREFIX}${id}`,
     });
     this.apolloCreditHolds.delete(id);
     await receipt;
@@ -7816,15 +7817,18 @@ export class PgMarketingStore implements MarketingStore {
   async recordApolloCredit(
     input: Omit<ApolloCreditLedgerEntry, "id" | "createdAt">,
     db = this.sql,
+    coreCostApp?: BrandAppId,
   ): Promise<ApolloCreditLedgerEntry> {
     const now = new Date(this.clock.now());
     const rows = await db`
       insert into marketing.apollo_credit_ledger (
-        campaign_id, operation, credits, cost_cents, cache_hit, dry_run, idempotency_key, created_at
+        campaign_id, operation, credits, cost_cents, cache_hit, dry_run, idempotency_key, created_at,
+        core_cost_app_id, core_cost_due_at
       ) values (
         ${input.campaignId ?? null}, ${input.operation}, ${Math.max(0, Math.round(input.credits))},
         ${Math.max(0, Math.round(input.costCents))}, ${Boolean(input.cacheHit)},
-        ${Boolean(input.dryRun)}, ${input.idempotencyKey}, ${now}
+        ${Boolean(input.dryRun)}, ${input.idempotencyKey}, ${now},
+        ${coreCostApp ?? null}, ${coreCostApp ? now : null}
       )
       on conflict (idempotency_key) do update set
         idempotency_key = marketing.apollo_credit_ledger.idempotency_key
@@ -7862,7 +7866,7 @@ export class PgMarketingStore implements MarketingStore {
     });
   }
 
-  async settleApolloCredit(id: string, credits: 0 | 1, cache?: EnrichmentCacheEntry): Promise<void> {
+  async settleApolloCredit(id: string, credits: 0 | 1, cache?: EnrichmentCacheEntry, coreCostApp?: BrandAppId): Promise<void> {
     await this.sql.begin(async tx => {
       await tx`select pg_advisory_xact_lock(hashtextextended('marketing:apollo-credit', 0))`;
       const held = firstRow(await tx`
@@ -7878,8 +7882,8 @@ export class PgMarketingStore implements MarketingStore {
         costCents: credits * asNum(held.cost_cents),
         cacheHit: false,
         dryRun: false,
-        idempotencyKey: `apollo:settled:${id}`,
-      }, tx);
+        idempotencyKey: `${APOLLO_SETTLEMENT_KEY_PREFIX}${id}`,
+      }, tx, credits ? coreCostApp : undefined);
     });
   }
 
