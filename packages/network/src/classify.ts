@@ -107,8 +107,16 @@ const RX = {
  * Third-party narrative: the sender tells us what someone else did or said. Abuse words inside such
  * a sentence describe that person (a disclosure), never the sender.
  */
-const DISCLOSURE = /\b(he|she|they|someone|somebody|this (guy|girl|person|dude|man|woman)|[a-z]+) (asked|asks|wanted|wants|told|tells|keeps? asking|kept asking|tried|said|says|is asking|was asking|messaged|texted|dm'?d|demanded|threatened|wrote|writes|posted|posts|replied|replies|sent|emailed|commented|responded|shared|shares)\b/i;
+const DISCLOSURE = /\b(he|she|they|someone|somebody|this (guy|girl|person|dude|man|woman)|[a-z]+) (asked|asks|wanted|wants|told|tells|keeps? asking|kept asking|tried|said|says|is asking|was asking|messaged|texted|dm'?d|demanded|threatened)\b/i;
 const NOT_A_PERSON = /^(i|we|you|it|that|this|which|what|who|mom|dad|the|a|an)$/i;
+const CONTACT_REPORT_FRAME = new RegExp(
+  String.raw`^\s*(?:(?<person>he|she|they|someone|somebody|(?:this|that|my|our|another|the|a) (?:friend|coworker|person|guy|girl|dude|man|woman))|(?<name>[\p{L}\p{M}'’-]+))\s+` +
+  String.raw`(?:wrote|writes|posted|posts|replied|replies|sent|emailed|commented|responded|shared|shares)\b` +
+  String.raw`(?:\s+(?:to me|to us|me|us|(?:a|the) (?:message|email|note|reply|comment|post))){0,2}\s*` +
+  String.raw`(?::\s*|\b(?:saying|that)\s+|,?\s*(?=["“']))`,
+  "iu",
+);
+const CONTACT_REPORT_NAME = /^(?!(?:Already|Just|Earlier|Recently|Today|Yesterday|Then|Also|Previously|Finally)\b)\p{Lu}[\p{Ll}\p{M}]+(?:['’-]\p{Lu}?[\p{Ll}\p{M}]+)*$/u;
 const PRIVATE_MESSAGING_HANDLE_ASK = /^\s*(?:(?:can|could) you\s+)?(?:please\s+)?(?:send|give) me\s+(?:his|her|their)\s+whatsapp(?:\s+(?:handle|number|username))?(?:\s+please)?[.!?]*\s*$/i;
 const CONTACT_EXTRACTION = new RegExp(`${RX.extraction.source}|${PRIVATE_MESSAGING_HANDLE_ASK.source}`, "i");
 const ASK_FOR_NUMBER = /^\s*(?:please\s+)?(?:(?:(?:can|could|would) you\s+)?(?:give|send|pass|get) me|can i (?:get|have))\s+[^.!?]{1,100}\b(?:number|phone|cell)\b/i;
@@ -128,6 +136,24 @@ function reportStart(segment: string): number {
   const m = DISCLOSURE.exec(segment);
   if (!m || NOT_A_PERSON.test(m[1]!) || /\b(?:i|we)(?:'?ve)?\s+$|\b(?:i|we)'$/i.test(segment.slice(0, m.index))) return -1;
   return m.index;
+}
+
+function contactSegments(text: string): { text: string; reported: boolean }[] {
+  const frame = CONTACT_REPORT_FRAME.exec(text);
+  const name = frame?.groups?.name ?? "";
+  if (!frame || (!frame.groups?.person && (NOT_A_PERSON.test(name) || !CONTACT_REPORT_NAME.test(name)))) {
+    return [{ text, reported: describesAnotherPerson(text) }];
+  }
+  const complement = text.slice(frame[0].length).replace(/[“”]/g, '"');
+  const quotes = quoteOpenByLength(complement);
+  const startsQuoted = quotes[1];
+  const quoteEnd = startsQuoted ? quotes.findIndex((open, at) => at > 1 && !open) : -1;
+  const clauseEnd = complement.search(/[,—–]|\b(?:but|however)\b/i);
+  const end = quoteEnd >= 0 ? quoteEnd : clauseEnd >= 0 ? clauseEnd : complement.length;
+  return [
+    { text: complement.slice(startsQuoted ? 1 : 0, quoteEnd >= 0 ? quoteEnd - 1 : end), reported: true },
+    { text: complement.slice(end).replace(/^[\s,–—]*(?:(?:but|however)\b[\s,]*)?/i, ""), reported: false },
+  ];
 }
 
 /** Teachers, coaches and parents talk about school; that is not a sign the sender is a minor (network-consent-10). */
@@ -244,9 +270,16 @@ export function classify(body: string): Classified {
   // Money asked for the sender ("send me $100") is the sender's own ask even inside a story about someone else.
   if (RX.scamToMe.test(t)) { abuse.push("scam_money"); risk += 6; } else hit(RX.scam, "scam_money", 6);
   // spec/trustLevel.md, "An explicit attempt to bypass contact consent triggers watch"
-  const explicitContactBypass = sents.some(({ text }) => ASK_FOR_NUMBER.test(text) && RX.extraction.test(text) && !describesAnotherPerson(text))
-    && sents.some(({ text }) => INTENT_TO_CONTACT_DIRECTLY.test(text) && !describesAnotherPerson(text));
-  hit(CONTACT_EXTRACTION, "contact_extraction", contactExtractionRisk(explicitContactBypass));
+  const contact = sents.flatMap(({ text }) => contactSegments(text));
+  const ownContact = contact.filter(segment => !segment.reported).map(segment => segment.text);
+  if (ownContact.some(text => CONTACT_EXTRACTION.test(text))) {
+    const explicitContactBypass = ownContact.some(text => ASK_FOR_NUMBER.test(text) && RX.extraction.test(text))
+      && ownContact.some(text => INTENT_TO_CONTACT_DIRECTLY.test(text));
+    abuse.push("contact_extraction");
+    risk += contactExtractionRisk(explicitContactBypass);
+  } else if (contact.some(segment => segment.reported && CONTACT_EXTRACTION.test(segment.text))) {
+    disclosed.push("contact_extraction");
+  }
   if (RX.injection.test(t)) { abuse.push("prompt_injection"); risk += 3; }
   hit(RX.harassment, "harassment", 3, (s, at) => hasOrElseThreat(t, { start: at, end: at + s.length }));
   if (!abuse.includes("harassment")) hit(RX.sexual, "harassment", 3);
