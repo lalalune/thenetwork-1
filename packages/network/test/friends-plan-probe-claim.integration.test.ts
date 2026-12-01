@@ -1,8 +1,11 @@
 import { expect, test } from "vitest";
-import { DAY, HOUR, SimClock } from "@thenetwork/core";
+import { DAY, HOUR, MINUTE, SimClock, fromLocal } from "@thenetwork/core";
 import { plans } from "@thenetwork/engine";
 import type { SendRequest } from "../../blooio/src/types.ts";
 import { SQL } from "../../core/src/runtime/postgres.ts";
+import { serveHttp } from "../../core/src/runtime/http.ts";
+import { TURN_PATH, type TurnRequest } from "../../core/src/svc/contract.ts";
+import { svcSign } from "../../core/src/svc/svc-auth.ts";
 import { APPS } from "../../platform/src/apps.ts";
 import { dropDb, migratedDb, pgAvailable } from "../../platform/test/pg.ts";
 import { BlooioAdapter } from "../service/channel.ts";
@@ -14,6 +17,7 @@ import { holdEveryItem } from "../../engine/src/reviewJudge.ts";
 
 test.skipIf(!pgAvailable).each([
   "current", "away before slots", "peer availability changed", "receipt replaced", "message changed", "message missing", "review revised", "unpicked slot", "deadline reached",
+  "delayed signed relative reply",
 ] as const)(
   "a queued Friends partner probe rechecks the exact reviewed options (%s)", async scenario => {
     const url = await migratedDb("friends_plan_probe_claim");
@@ -21,6 +25,8 @@ test.skipIf(!pgAvailable).each([
     const clock = new SimClock(Date.UTC(2026, 10, 16, 19));
     const app = APPS.friends;
     const appRuntime = "friends:nyc";
+    const turnSecret = "synthetic-friends-reviewed-reply-secret";
+    const delayed = scenario === "delayed signed relative reply";
     const people = [{ name: "Ari", e164: "+12125550881" }, { name: "Bren", e164: "+12125550882" }];
     const calls: SendRequest[] = [];
     const adapter = new BlooioAdapter({ app: app.id, from: "+12125550880", clock, log: () => {}, provider: {
@@ -30,7 +36,7 @@ test.skipIf(!pgAvailable).each([
       },
     } });
     const service = new NetworkService({ url, clock, log: () => {}, photoStorage: null, adapter, networks: [{ id: appRuntime }],
-      env: { PLATFORM_ENV: "dev" }, network: { plans: false, growth: false } });
+      env: { PLATFORM_ENV: "dev", SERVICE_TURN_SECRET: turnSecret }, network: { plans: false, growth: false } });
     try {
       await service.start();
       const rt = service.runtimes.get(appRuntime)!;
@@ -51,7 +57,8 @@ test.skipIf(!pgAvailable).each([
       fixture.clock.set(now);
       fixture.verify(first, second);
       await fixture.onboard(first, second);
-      const slots = [4, 5, 6].map(days => ({ start: now + days * DAY, end: now + days * DAY + 2 * HOUR }));
+      const offsets = delayed ? [DAY, 2 * DAY, 2 * DAY + 4 * HOUR] : [4 * DAY, 5 * DAY, 6 * DAY];
+      const slots = offsets.map(offset => ({ start: now + offset, end: now + offset + 2 * HOUR }));
       const plan: plans.Plan = {
         id: "reviewed-partner-choices", city: "nyc", activityId: "bouldering", place: { name: "Brooklyn Boulders", area: "Gowanus" },
         window: slots[0]!, reviewedOptions: slots, invited: [first, second], alternates: [], partner: true,
@@ -102,9 +109,32 @@ test.skipIf(!pgAvailable).each([
       clock.advance(HOUR);
       await rt.deliver();
       await rt.deliver();
-      const sent = scenario === "current" || scenario === "away before slots";
+      const sent = delayed || scenario === "current" || scenario === "away before slots";
       expect(await adapter.queue.statusOf(deliveryId)).toBe(sent ? "sent" : "suppressed_ineligible");
       expect(calls.filter(call => call.idempotencyKey === `tn:${deliveryId}`)).toHaveLength(sent ? 1 : 0);
+      if (delayed) {
+        const midnight = fromLocal(2026, 11, 17, 0, NY);
+        const receivedAt = midnight - 2 * MINUTE;
+        const [delivery] = await sql<{ sent_at: Date }[]>`select sent_at from platform.outbound where app_id=${app.id} and id=${deliveryId} and member_id=${second}`;
+        expect(delivery?.sent_at.getTime()).toBeLessThan(receivedAt);
+        clock.set(midnight + 2 * MINUTE);
+        const input: TurnRequest = {
+          app: app.id, from: people[1]!.e164, channel: "blooio", transport: "imessage", to: null,
+          messageId: "friends-reviewed-reply-at-midnight", receivedAt, text: "tomorrow works",
+        };
+        const signedBody = JSON.stringify(input);
+        const signed = await svcSign(turnSecret, { method: "POST", path: TURN_PATH, id: input.messageId, body: signedBody, nowS: Math.floor(clock.now() / 1000) });
+        const http = await serveHttp({ hostname: "127.0.0.1", port: 0, fetch: request => service.fetch(request) });
+        try {
+          const response = await fetch(new URL(TURN_PATH, http.url), { method: "POST", headers: { "Content-Type": "application/json", ...signed }, body: signedBody });
+          expect(response.status).toBe(200);
+          const savedReply = (await rt.pg.load())?.opps.find(item => item.id === oppId);
+          expect(savedReply?.picks?.[second]).toEqual([slots[0]!.start]);
+          expect(savedReply?.planRun?.answers[second]).toBe("yes");
+        } finally {
+          await http.stop(true);
+        }
+      }
     } finally {
       await service.close();
       await sql.close();
