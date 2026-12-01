@@ -26,6 +26,7 @@ type Scenario = {
   text: string;
   picked: number[];
   legacyClarification?: true;
+  attachedCondition?: true;
   generalPrelude?: true;
   followUp?: { text: string; picked: number[]; closeReason?: string; restart?: true; general?: true; unqualified?: string[] };
 };
@@ -95,6 +96,20 @@ const scenarios: Scenario[] = [
     slots: three, text: "Saturday works. Sunday works when Ana is free", picked: [saturday.start] },
   { scene: "a conditional yes does not book every offered time",
     slots: three, text: "If Sunday works for Ana, yes", picked: [] },
+  { scene: "a participant exclusion follows a plain yes",
+    slots: three, text: "Yes, but not with him.", picked: [], attachedCondition: true },
+  { scene: "a participant exclusion follows a named day",
+    slots: three, text: "Saturday works, but not with him.", picked: [], attachedCondition: true },
+  { scene: "a participant exclusion follows a plain yes without a conjunction",
+    slots: three, text: "Yes, not with him.", picked: [], attachedCondition: true },
+  { scene: "a limited participant exclusion follows a named day",
+    slots: three, text: "Saturday works, just not with him.", picked: [], attachedCondition: true },
+  { scene: "a time-only exclusion follows a plain yes",
+    slots: [friday, saturday], text: "Yes, but not Friday.", picked: [saturday.start] },
+  { scene: "a time-only exclusion follows a named day",
+    slots: [friday, saturday], text: "Saturday works, just not Friday.", picked: [saturday.start] },
+  { scene: "a relationship statement is independent of a named day",
+    slots: [friday, saturday], text: "I'm not with him anymore. Saturday works.", picked: [saturday.start] },
   { scene: "a conditional day after an unconditional pick does not add a choice",
     slots: three, text: "Saturday works. If Ana can't make Sunday, Sunday works.", picked: [saturday.start] },
   { scene: "a conditional clause does not turn an unconditional pick into a refusal",
@@ -424,7 +439,7 @@ const scenarios: Scenario[] = [
 ];
 
 // spec/probeReply.md, "A model reading cannot replace a definite or qualified answer"
-test.skipIf(!pgAvailable).each(scenarios)("a signed probe books only accepted offered times when $scene", async ({ slots, text, picked, followUp, legacyClarification, generalPrelude }) => {
+test.skipIf(!pgAvailable).each(scenarios)("a signed probe books only accepted offered times when $scene", async ({ slots, text, picked, followUp, legacyClarification, generalPrelude, attachedCondition }) => {
   const url = await migratedDb("probe_offered_slots");
   const clock = new SimClock(Date.UTC(2026, 9, 12, 16));
   const app = APPS.friends;
@@ -432,12 +447,13 @@ test.skipIf(!pgAvailable).each(scenarios)("a signed probe books only accepted of
   const secret = "synthetic-probe-offered-slots-test-secret";
   let service: NetworkService | undefined;
   let server: Awaited<ReturnType<typeof serveHttp>> | undefined;
+  const dryRunDrafts: string[] = [];
   const start = async () => {
     const current = new NetworkService({
       url, clock, photoStorage: null, networks: [{ id: networkId, matchingEnabled: false }],
       env: { PLATFORM_ENV: "dev", CLEF_RATINGS: "off", SERVICE_TURN_SECRET: secret },
       network: { seed: 1, plans: false, growth: false }, notify: false,
-      log: () => {}, adapter: () => new DryRunAdapter(() => {}),
+      log: () => {}, adapter: () => new DryRunAdapter(line => dryRunDrafts.push(line)),
     });
     service = current;
     await current.start();
@@ -516,10 +532,15 @@ test.skipIf(!pgAvailable).each(scenarios)("a signed probe books only accepted of
       expect(general).toMatchObject({ outcome: "handled", replies: [clarifyGeneral] });
       expect(await awaiting()).toMatchObject({ kind: "probe", oppId: id, timeChoice: false });
     }
+    const priorDrafts = dryRunDrafts.length;
     const reply = await signed("probe-offered-slots-answer", text);
     expect(await booking()).toEqual({
       stage: picked.length ? "scheduled" : "probing", picked, meetingAt: picked[0],
     });
+    if (attachedCondition) {
+      expect(await awaiting()).toMatchObject({ kind: "probe", oppId: id });
+      expect(dryRunDrafts.slice(priorDrafts).filter(line => line.includes(` to ${first} `))).toEqual([]);
+    }
     if (followUp) {
       const pendingChoice = { kind: "probe", oppId: id, timeChoice: !followUp.general };
       const waiting = { stage: "probing", picked: [], meetingAt: undefined };

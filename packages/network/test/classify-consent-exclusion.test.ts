@@ -1,3 +1,4 @@
+import { HOUR } from "@thenetwork/core";
 import { describe, expect, test } from "vitest";
 import { consentOf, parseProbeReply } from "../src/classify.ts";
 
@@ -21,7 +22,12 @@ describe("consent exclusion conditions", () => {
     expect(consentOf("Yes")).toEqual({ answer: "yes", why: "affirm" });
     expect(consentOf("I'm not with him anymore. Yes!")).toEqual({ answer: "yes", why: "affirm" });
     expect(consentOf("No, not with him")).toEqual({ answer: "no", why: "refusal" });
-    const options = [{ key: "thu", label: "Thursday" }, { key: "fri", label: "Friday" }];
+    const thursday = Date.UTC(2026, 9, 15, 23);
+    const friday = Date.UTC(2026, 9, 16, 23);
+    const options = [
+      { key: "thu", label: "Thursday", start: thursday, end: thursday + HOUR },
+      { key: "fri", label: "Friday", start: friday, end: friday + HOUR },
+    ];
     const timed = parseProbeReply("Yes, but not Friday", options);
     expect(timed.answer).toBe("yes");
     expect(timed.keys).toEqual(["thu"]);
