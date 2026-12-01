@@ -188,6 +188,7 @@ export function sanitizeArrivalCue(text: string, lastNames: readonly string[] = 
 
 const ARRIVAL_NEGATION = /^(?:\w+n't|not|never)$/;
 const ARRIVAL_NEGATION_ADVERBS = new Set(["yet", "quite", "really", "still", "just", "even"]);
+const NEGATED_PEER_CUE = /\b(?:haven'?t|hasn'?t|didn'?t)\s+(?:(?:found|spotted|seen|met(?:\s+up\s+with)?)\s+(?:each\s+other|you|u|them|him|her|anyone|everyone|the\s+group)|met\s+up)(?:\s+yet)?(?=\s*(?:$|[.,!?;]|\b(?:but|though|however)\b))\b/;
 
 function arrivalCueNegated(t: string, index: number): boolean {
   const prefix = t.slice(0, index);
@@ -229,7 +230,8 @@ export function parseArrivalText(body: string, lastNames: readonly string[] = []
   ) {
     state = "met";
   } else if (
-    /\b(?:can'?t\s+(?:find|spot)|cant\s+(?:find|spot)|cannot\s+find|don'?t\s+see\s+(?:you|u|them|anyone)|dont\s+see\s+(?:you|u|them|anyone)|didn'?t\s+see\s+(?:you|u|them|anyone)|(?:haven'?t|hasn'?t|didn'?t)\s+(?:found|spotted|seen|met)|where\s+(?:are|r)\s+(?:you|u|y'?all|everyone)|looking\s+for\s+(?:you|u|them|everyone)|which\s+(?:entrance|table|door)|lost\s+trying\s+to\s+find)\b/.test(
+    NEGATED_PEER_CUE.test(t) ||
+    /\b(?:can'?t\s+(?:find|spot)|cant\s+(?:find|spot)|cannot\s+find|don'?t\s+see\s+(?:you|u|them|anyone)|dont\s+see\s+(?:you|u|them|anyone)|didn'?t\s+see\s+(?:you|u|them|anyone)|where\s+(?:are|r)\s+(?:you|u|y'?all|everyone)|looking\s+for\s+(?:you|u|them|everyone)|which\s+(?:entrance|table|door)|lost\s+trying\s+to\s+find)\b/.test(
       t,
     )
   ) {

@@ -120,6 +120,9 @@ test.skipIf(!pgAvailable).each([
   { size: 2, finish: "onsite-panic" },
   { size: 2, finish: "onsite-panic-unreceipted" },
   { size: 2, finish: "onsite-stale" },
+  { size: 2, finish: "onsite-words-negated" },
+  { size: 2, finish: "onsite-words-met" },
+  { size: 2, finish: "onsite-words-collateral" },
 ])("the signed arrival turn uses current booking authority for $size members ($finish)", async ({ size, finish }) => {
   const url = await migratedDb("group_late");
   const sql = new SQL(url);
@@ -211,6 +214,31 @@ test.skipIf(!pgAvailable).each([
       });
       const onset = meetingAt + 35 * MINUTE;
       clock.set(finish === "onsite-stale" ? meetingAt + 46 * MINUTE : onset);
+      if (finish.startsWith("onsite-words")) {
+        const text = finish.endsWith("-negated") ? "I haven't found them yet."
+          : finish.endsWith("-met") ? "Found them!"
+          : "I haven't seen that cafe before. I'm here.";
+        const expectedState = finish.endsWith("-negated") ? "cannot_find" : finish.endsWith("-met") ? "met" : "arrived";
+        const before = calls.length;
+        const response = await turnAt("synthetic-arrival-wording", text, phones[0]!);
+        expect(response.status).toBe(200);
+        const replied = await response.json();
+        await rt.deliver();
+        const saved = (await rt.pg.load())?.meetups?.meetups.find(item => item.meetupId === oppId);
+        const result = {
+          state: saved?.updates.at(-1)?.state, met: saved?.met, closed: saved?.closed,
+          arrived: saved?.arrivedIds.includes(from),
+          notices: calls.slice(before).filter(item => item.to === phones[1]).map(item => item.text),
+          outcome: replied.outcome,
+        };
+        expect(result).toMatchObject({
+          state: expectedState, met: expectedState === "met", closed: expectedState === "met",
+          arrived: expectedState === "arrived", outcome: "handled",
+          notices: expectedState === "met" ? []
+            : [expect.stringContaining(expectedState === "cannot_find" ? "is looking for you" : "just arrived")],
+        });
+        return;
+      }
       if (finish !== "onsite-stale") {
         expect((await reportAt("synthetic-out-of-late-window")).status).toBe(200);
         expect((await rt.pg.load())?.opps[0]?.lateArrivalReported).toBeUndefined();

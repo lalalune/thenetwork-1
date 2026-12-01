@@ -198,6 +198,7 @@ describe("Pass 2 safety, routing, and performance regressions", () => {
     // spec/meetupArrival.md: an arrival update reports what the member said; a negated cue is not an arrival, a meeting, or a closure.
     expect(parseArrivalText("haven't found them yet")?.state).toBe("cannot_find");
     expect(parseArrivalText("we haven't met up yet")?.state).toBe("cannot_find");
+    expect(parseArrivalText("I haven't seen her cafe before. I'm here.")?.state).toBe("arrived");
     expect(parseArrivalText("haven't made it yet")).toBeUndefined();
     expect(parseArrivalText("it's not closed today")).toBeUndefined();
     expect(parseArrivalText("not at capacity")).toBeUndefined();
