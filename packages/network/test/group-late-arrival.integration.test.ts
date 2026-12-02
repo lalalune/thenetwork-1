@@ -136,6 +136,7 @@ test("an exact signed report reaches only the other booked person", async () => 
 test.skipIf(!pgAvailable).each([
   { size: 3, finish: "deadline" },
   { size: 3, finish: "receipt" },
+  { size: 3, finish: "future-report" },
   { size: 2, finish: "sent" },
   { size: 2, finish: "receipt" },
   { size: 2, finish: "panic" },
@@ -193,7 +194,7 @@ test.skipIf(!pgAvailable).each([
     const meetingAt = opp.meetingAt!;
     expect(opp).toMatchObject({ stage: "scheduled", bookedTold: expect.arrayContaining(ids) });
     const rt = service.runtimes.get("friends:nyc")!;
-    clock.set(meetingAt - MINUTE);
+    clock.set(meetingAt - (finish === "future-report" ? 56 : 1) * MINUTE);
     for (const phone of phones) await adapter.engaged(phone);
     await sql`update network.members set prefs=prefs || ${{ quietHours: [0, 0] }}::jsonb where app_id=${app.id}`;
     const bookingNotice = (index: number, bookedId = oppId) => {
@@ -213,7 +214,8 @@ test.skipIf(!pgAvailable).each([
       const headers = await svcSign(key, { method: "POST", path: TURN_PATH, body, id: messageId, nowS: Math.floor(clock.now() / 1000) });
       return fetch(new URL(TURN_PATH, signedOrigin), { method: "POST", headers, body });
     };
-    const reportAt = (messageId: string, receivedAt = clock.now()) => turnAt(messageId, "I'm running late.", phones[0]!, receivedAt);
+    const reportText = finish === "future-report" ? "I’ll be 10 minutes late" : "I'm running late.";
+    const reportAt = (messageId: string, receivedAt = clock.now()) => turnAt(messageId, reportText, phones[0]!, receivedAt);
     // spec/groupLateArrival.md, "Relay one direct report for one current booked meeting"
     const notice = size === 2 ? pairNotice : lateArrivalNotice;
     const sentNotices = () => calls.filter(call => call.text === notice).map(call => call.to);
@@ -260,6 +262,36 @@ test.skipIf(!pgAvailable).each([
       return;
     }
     const lastBooking = await receiveLastBooking();
+    if (finish === "future-report") {
+      clock.set(meetingAt - 55 * MINUTE);
+      for (const [id, text] of [
+        ["synthetic-quoted-late", "Jo wrote “I’ll be 10 minutes late.”"],
+        ["synthetic-hypothetical-late", "If my train is delayed, I’ll be 10 minutes late."],
+      ] as const) {
+        expect((await turnAt(id, text, phones[0]!)).status).toBe(200);
+      }
+      expect((await rt.pg.load())?.opps.find(item => item.id === oppId)?.lateArrivalReported).toBeUndefined();
+      expect(sentNotices()).toEqual([]);
+
+      const response = await reportAt("synthetic-direct-future-late");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        outcome: "handled", replies: ["I’ll pass along a short update where I can."],
+      });
+      const saved = (await rt.pg.load())?.opps.find(item => item.id === oppId);
+      expect(saved).toMatchObject({ stage: "scheduled", lateArrivalReported: { [from]: 0 } });
+      const deliveryIds = recipients.map(to => lateArrivalDeliveryId({ app: app.id, oppId, meetingAt, revision: 0, from, to }));
+      expect(await sql`select id,member_id,body from platform.outbound where id in ${sql(deliveryIds)} order by id`)
+        .toEqual(deliveryIds.map((id, index) => ({ id, member_id: recipients[index], body: notice }))
+          .sort((a, b) => a.id.localeCompare(b.id)));
+
+      expect((await reportAt("synthetic-direct-future-late")).status).toBe(200);
+      expect((await reportAt("synthetic-direct-future-late-repeat")).status).toBe(200);
+      await rt.deliver();
+      expect(sentNotices().sort()).toEqual(phones.slice(1).sort());
+      expect((await rt.pg.load())?.opps.find(item => item.id === oppId)?.lateArrivalReported).toEqual({ [from]: 0 });
+      return;
+    }
     const otherBookingId = "other-fixture-booking";
     if (finish === "panic") {
       const overdue = await turnAt("synthetic-out-of-window-danger", "I am in immediate danger.", phones[1]!, meetingAt - HOUR - 1);
