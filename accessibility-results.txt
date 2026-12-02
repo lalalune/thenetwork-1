@@ -1,0 +1,5 @@
+NTWRK_SAFARI_A2 staticText=true combined=false split=true a1Link=true inert=true
+NTWRK_SAFARI_A2_TAP stayedOnFixture=true
+NTWRK_DRAFT_AX body=true toField=true
+NTWRK_RECIPIENT_CHIP uniqueSafeButton=false
+NTWRK_DRAFT body=true toRow=true recipientMatch=false rowMatch=false detailMatch=false
