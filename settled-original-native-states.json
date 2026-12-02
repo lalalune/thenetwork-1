@@ -1,0 +1,29 @@
+[
+  {
+    "case": "D1",
+    "app": "com.google.android.apps.messaging",
+    "conversation": "Texting with +12025550142&body=slop.date — here's my profile: ... (SMS/MMS)",
+    "draft": null,
+    "composerDisabled": true,
+    "sendVisible": false,
+    "source": "d1-android-composer.xml"
+  },
+  {
+    "case": "D2",
+    "app": "com.google.android.apps.messaging",
+    "conversation": "Texting with (202) 555-0143 (SMS/MMS)",
+    "draft": "join friends.help",
+    "composerDisabled": false,
+    "sendVisible": true,
+    "source": "d2-android-composer.xml"
+  },
+  {
+    "case": "D1 question-mark control",
+    "app": "com.google.android.apps.messaging",
+    "conversation": "Texting with (202) 555-0142 (SMS/MMS)",
+    "draft": "slop.date — here's my profile: ...",
+    "composerDisabled": false,
+    "sendVisible": true,
+    "source": "delimiter-control-android-composer.xml"
+  }
+]

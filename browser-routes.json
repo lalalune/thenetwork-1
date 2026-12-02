@@ -1,0 +1,88 @@
+{
+  "assistantCases": [
+    {
+      "case": "A1",
+      "scheme": "https:",
+      "host": "chatgpt.com",
+      "path": "/",
+      "exactFixtureUrlIntercepted": true,
+      "requestMethod": "GET",
+      "chromeForeground": true,
+      "observedUrlMatches": false
+    },
+    {
+      "case": "A3",
+      "scheme": "https:",
+      "host": "chatgpt.com",
+      "path": "/",
+      "exactFixtureUrlIntercepted": true,
+      "requestMethod": "GET",
+      "chromeForeground": true,
+      "observedUrlMatches": false
+    },
+    {
+      "case": "B1",
+      "scheme": "https:",
+      "host": "claude.ai",
+      "path": "/new",
+      "exactFixtureUrlIntercepted": true,
+      "requestMethod": "GET",
+      "chromeForeground": true,
+      "observedUrlMatches": false
+    },
+    {
+      "case": "B2",
+      "scheme": "https:",
+      "host": "claude.ai",
+      "path": "/new",
+      "exactFixtureUrlIntercepted": true,
+      "requestMethod": "GET",
+      "chromeForeground": true,
+      "observedUrlMatches": false
+    },
+    {
+      "case": "B3",
+      "scheme": "https:",
+      "host": "claude.ai",
+      "path": "/customize/connectors",
+      "exactFixtureUrlIntercepted": true,
+      "requestMethod": "GET",
+      "chromeForeground": true,
+      "observedUrlMatches": false
+    },
+    {
+      "case": "C1",
+      "scheme": "https:",
+      "host": "grok.com",
+      "path": "/",
+      "exactFixtureUrlIntercepted": true,
+      "requestMethod": "GET",
+      "chromeForeground": true,
+      "observedUrlMatches": false
+    },
+    {
+      "case": "C2",
+      "scheme": "https:",
+      "host": "grok.com",
+      "path": "/",
+      "exactFixtureUrlIntercepted": true,
+      "requestMethod": "GET",
+      "chromeForeground": true,
+      "observedUrlMatches": false
+    },
+    {
+      "case": "C3",
+      "scheme": "https:",
+      "host": "x.com",
+      "path": "/i/grok",
+      "exactFixtureUrlIntercepted": true,
+      "requestMethod": "GET",
+      "chromeForeground": true,
+      "observedUrlMatches": false
+    }
+  ],
+  "a2": {
+    "visible": true,
+    "noAnchor": true
+  }
+}
