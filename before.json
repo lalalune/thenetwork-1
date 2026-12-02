@@ -1,0 +1,23 @@
+{
+  "mode": "before",
+  "chromium": "158.0.8127.18",
+  "builtSvg": "favicon-b091f3aa.svg",
+  "assets": [
+    {
+      "width": 128,
+      "height": 128,
+      "samePixels": false,
+      "cornerAlpha": 255,
+      "name": "Composer icon",
+      "bytes": 679
+    },
+    {
+      "width": 512,
+      "height": 512,
+      "samePixels": false,
+      "cornerAlpha": 255,
+      "name": "Package logo",
+      "bytes": 6365
+    }
+  ]
+}
