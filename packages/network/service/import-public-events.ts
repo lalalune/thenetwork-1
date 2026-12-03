@@ -21,7 +21,7 @@ const SOLO_MINIMUM_TO_ATTEND = /\bmust be (?:at least )?(\d{1,3})(?:\s*\+)? to (
 const SOLO_STANDALONE_MINIMUM = /^\d{1,3}\s*\+\.$/u;
 const SOLO_FRAMED_AGES = [
   /\b(?:adults?[ -]only|for adults|(?:minimum|min\.?)\s+age\s*:?\s*\d{1,3})\b/giu,
-  /\b(?:ages?|aged|admission is|entry is)\s*:?\s*\d{1,3}\s*(?:(?:years?|yrs?)(?:\s+old)?\s+)?(?:\+|(?:and|or|&)\s*(?:older|up|over)\b)/giu,
+  /\b(?:ages?|aged|admission is|entry is)\s*:?\s*\d{1,3}\s*(?:(?:years?|yrs?)(?:\s+old)?\s+)?(?:\+|[\s-]+plus\b|(?:and|or|&)\s*(?:older|up|over)\b)/giu,
   /\bages?\s*:?\s*\d{1,3}\s*(?:[-–—]|\bto\b)\s*\d{1,3}\b/giu,
 ];
 
