@@ -14,6 +14,7 @@ import { LAUNCH_CITIES } from "../../packages/core/src/types.ts";
 import { MARKETING_CACHE_CASE_ID, MARKETING_CACHE_TEST_NAME, OBSERVATORY_COST_CASE_ID, OBSERVATORY_COST_TESTS, VENUE_AUDIT_TESTS } from "./manifest.ts";
 import { hasMarketingBudgetChecks } from "./marketing-budget-receipt.ts";
 import { MARKETING_CACHE_REQUESTS } from "./marketing-cache-receipt.ts";
+import { PROXY_ROTATION_CASE_ID, PROXY_ROTATION_TEST, stagedProxyRotationReceipt } from "./proxy-rotation-receipt.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
 import { isVerifiedStagedOpsMetricsReceipt } from "./staged-ops-metrics.ts";
 import type {
@@ -96,6 +97,10 @@ export function caseLogPath(logDir: string, caseId: string, runId?: string): str
   const safeId = caseId.replace(/[^A-Za-z0-9._-]/g, "_");
   const runSuffix = runId ? `.${runId.replace(/[^A-Za-z0-9_-]/g, "_")}` : "";
   return join(logDir, `${safeId}${runSuffix}.json`);
+}
+
+export function caseLogRunId(caseId: string, runId: string): string | undefined {
+  return caseId === MARKETING_PERSONA_CASE_ID || caseId === PROXY_ROTATION_CASE_ID ? runId : undefined;
 }
 
 export function writeCaseLog(logDir: string, log: CaseLog, runId?: string): string {
@@ -197,7 +202,7 @@ export function resetStateCases(
     const ids = Object.keys(state.cases);
     for (const id of ids) {
       if (logDir) {
-        const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+        const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
         if (existsSync(p)) rmSync(p, { force: true });
       }
     }
@@ -231,7 +236,7 @@ export function resetStateCases(
       resetIds.push(id);
     }
     if (logDir) {
-      const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+      const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
       if (existsSync(p)) rmSync(p, { force: true });
     }
   }
@@ -278,6 +283,18 @@ function hasSignedMeetupFeedbackRun(checkpoint: CaseCheckpoint | undefined): boo
   return log?.id === checkpoint.id && log.probeKey === checkpoint.probeKey && log.status === "manual_pending" && log.exitCode === 0;
 }
 
+function hasLocalProxyRotationReceipt(checkpoint: CaseCheckpoint | undefined): boolean {
+  if (checkpoint?.probeKey !== "proxy_rotation_acceptance" || !checkpoint.logFile || checkpoint.memoizedFromCaseId) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    return log?.id === PROXY_ROTATION_CASE_ID && log.probeKey === checkpoint.probeKey && log.phase === 5 &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId && !log.telemetry &&
+      log.details?.verifiedTest === PROXY_ROTATION_TEST;
+  } catch {
+    return false;
+  }
+}
+
 export function markManualCase(
   state: StateFile,
   def: CaseDefinition,
@@ -293,6 +310,19 @@ export function markManualCase(
       manualNotes = receipt;
     } else if (manualNotes) {
       throw new Error("Record a failed calendar check without notes. Keep all private evidence outside the checkpoint.");
+    }
+  }
+  if (def.id === PROXY_ROTATION_CASE_ID) {
+    if (outcome === "pass") {
+      const checkpoint = state.cases[def.id];
+      const receipt = stagedProxyRotationReceipt(manualNotes);
+      if (!receipt || !hasLocalProxyRotationReceipt(checkpoint) ||
+          (checkpoint?.status !== "manual_pending" && checkpoint?.status !== "manual_passed")) {
+        throw new Error("LT-DEPLOY-02 requires its named local check and a redacted staged overlap and retirement receipt.");
+      }
+      manualNotes = receipt;
+    } else if (manualNotes) {
+      throw new Error("Record a failed proxy rotation check without notes. Keep deployment evidence private.");
     }
   }
   if (def.probeKey === "signed_venue_rerank" && outcome === "pass") {
@@ -401,6 +431,13 @@ function verifiedStagedCalendarReceipt(checkpoint: CaseCheckpoint | undefined, n
 }
 
 export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined): CaseStatus | undefined {
+  if (checkpoint?.id === PROXY_ROTATION_CASE_ID &&
+      (checkpoint.status === "passed" ||
+        (checkpoint.status === "manual_pending" && !hasLocalProxyRotationReceipt(checkpoint)) ||
+        (checkpoint.status === "manual_passed" &&
+          (!hasLocalProxyRotationReceipt(checkpoint) || !stagedProxyRotationReceipt(checkpoint.manualNotes ?? ""))))) {
+    return "pending";
+  }
   if (checkpoint && isStagedCalendarCase(checkpoint.id) && (checkpoint.status === "passed" ||
     (checkpoint.status === "manual_passed" && !verifiedStagedCalendarReceipt(checkpoint, checkpoint.manualNotes ?? "")))) return "pending";
   if (checkpoint?.id === "LT-CORE-06" && checkpoint.probeKey !== "signed_venue_rerank" &&
@@ -611,6 +648,7 @@ export function selectRunnableCases(
     const awaitingLiveMeetupEvidence = def.probeKey === "signed_meetup_feedback_acceptance" &&
       existing?.status === "manual_pending" && hasSignedMeetupFeedbackRun(existing);
     if (effective === "passed" || effective === "manual_passed" || hasSignedVenueBookingReceipt(existing) ||
+      (def.id === PROXY_ROTATION_CASE_ID && effective === "manual_pending") ||
       awaitingLiveMeetupEvidence ||
       (def.id === MARKETING_CACHE_CASE_ID && existing?.status === "manual_pending" && hasMarketingCacheReceipt(existing)) ||
       (existing?.status === "manual_pending" && hasVerifiedMarketingBudgetReceipt(existing)) ||

@@ -42,6 +42,7 @@ import { marketingPersonasLiveProbe } from "./marketing-personas.ts";
 import { mcpProtocolMatrixProbe } from "./mcp-protocol.ts";
 import { photoScreenLiveProbe } from "./photo-screen.ts";
 import { checkTcpPort, configuredPostgresPort, localPostgresPort, validLocalPostgresPort } from "./preflight.ts";
+import { PROXY_ROTATION_TEST, PROXY_ROTATION_TEST_FILE } from "./proxy-rotation-receipt.ts";
 import { relayClefQualification } from "./relay-clef.ts";
 import { assertNotProductionMutation, redactText, selectStagedUpdateHandoffSite } from "./safety.ts";
 import { stagedOpsMetrics } from "./staged-ops-metrics.ts";
@@ -1662,6 +1663,34 @@ const readVitestResults = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.
   })),
 })));
 
+const proxyRotationAcceptance: ProbeHandler = async ctx => {
+  const dir = mkdtempSync(join(tmpdir(), "network-proxy-rotation-"));
+  try {
+    const reportPath = join(dir, "results.json");
+    const proc = runSubprocess(process.execPath, [
+      "node_modules/vitest/vitest.mjs", "run", "--configLoader", "runner", "--no-cache",
+      "--project", "integration", "--maxWorkers=1", "--reporter=json", "--outputFile", reportPath,
+      "--testNamePattern", PROXY_ROTATION_TEST, PROXY_ROTATION_TEST_FILE,
+    ], ctx.cwd, { PATH: ctx.env.PATH, HOME: ctx.env.HOME, USER: ctx.env.USER, TMPDIR: ctx.env.TMPDIR }, 600_000);
+    const reports = existsSync(reportPath) ? readVitestResults(readFileSync(reportPath, "utf8")).testResults : [];
+    const reportFile = resolve(realpathSync(ctx.cwd), PROXY_ROTATION_TEST_FILE);
+    const passed = proc.exitCode === 0 && reports.some(report =>
+      report.name === reportFile && report.assertionResults.some(test => test.title === PROXY_ROTATION_TEST && test.status === "passed"));
+    return {
+      status: passed ? "manual_pending" : "failed",
+      summary: passed
+        ? "All four local sites passed the overlap and retirement fixture. Authorized staging rotation evidence remains pending."
+        : "The named local proxy rotation fixture did not pass.",
+      command: proc.commandLine,
+      exitCode: proc.exitCode,
+      needsScriptReview: !passed,
+      details: passed ? { verifiedTest: PROXY_ROTATION_TEST } : {},
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
 const observatoryCostAcceptance: ProbeHandler = async ctx => {
   const port = configuredPostgresPort(ctx.env);
   if (!validLocalPostgresPort(port)) {
@@ -1901,6 +1930,7 @@ export const PROBE_REGISTRY: Record<ProbeKey, ProbeHandler> = {
   marketing_budget_acceptance: marketingBudgetAcceptance,
   e2e_connector_probe: e2eConnectorProbe,
   security_suite_probe: securitySuiteProbe,
+  proxy_rotation_acceptance: proxyRotationAcceptance,
   venue_catalog_audit: venueCatalogAudit,
   signed_meetup_feedback_acceptance: signedMeetupFeedbackProbe,
   manual_checklist_probe: manualChecklistProbe,
