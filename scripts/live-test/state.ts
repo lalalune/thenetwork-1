@@ -36,6 +36,7 @@ import {
 import { MARKETING_CACHE_CASE_ID, MARKETING_CACHE_TEST_NAME, OBSERVATORY_COST_CASE_ID, OBSERVATORY_COST_TESTS, VENUE_AUDIT_TESTS } from "./manifest.ts";
 import { hasMarketingBudgetChecks } from "./marketing-budget-receipt.ts";
 import { MARKETING_CACHE_REQUESTS } from "./marketing-cache-receipt.ts";
+import { PROXY_ROTATION_CASE_ID, PROXY_ROTATION_TEST, stagedProxyRotationReceipt } from "./proxy-rotation-receipt.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
 import { stagedMarketingQueuePressureReceipt } from "./staged-marketing-queue-pressure.ts";
 import { isVerifiedStagedOpsMetricsReceipt } from "./staged-ops-metrics.ts";
@@ -117,7 +118,8 @@ export function saveState(statePath: string, state: StateFile, now: Date = new D
 }
 
 export function caseLogRunId(caseId: string, runId: string): string | undefined {
-  return caseId === MARKETING_PERSONA_CASE_ID || caseId === SIGNED_VENUE_CASE_ID || caseId === BACKEND_HEALTH_CASE_ID || caseId === MATCHMAKER_ROUTING_CASE_ID
+  return caseId === MARKETING_PERSONA_CASE_ID || caseId === SIGNED_VENUE_CASE_ID || caseId === BACKEND_HEALTH_CASE_ID
+    || caseId === MATCHMAKER_ROUTING_CASE_ID || caseId === PROXY_ROTATION_CASE_ID
     || MARKETING_PLAYBOOK_INTAKE_TESTS.has(caseId) ? runId : undefined;
 }
 
@@ -463,6 +465,18 @@ function hasExternalEventReviewReceipt(checkpoint: CaseCheckpoint): boolean {
   }
 }
 
+function hasLocalProxyRotationReceipt(checkpoint: CaseCheckpoint | undefined): boolean {
+  if (checkpoint?.probeKey !== "proxy_rotation_acceptance" || !checkpoint.logFile || checkpoint.memoizedFromCaseId) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    return log?.id === PROXY_ROTATION_CASE_ID && log.probeKey === checkpoint.probeKey && log.phase === 5 &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId && !log.telemetry &&
+      log.details?.verifiedTest === PROXY_ROTATION_TEST;
+  } catch {
+    return false;
+  }
+}
+
 export function markManualCase(
   state: StateFile,
   def: CaseDefinition,
@@ -478,6 +492,19 @@ export function markManualCase(
       manualNotes = receipt;
     } else if (manualNotes) {
       throw new Error("Record a failed calendar check without notes. Keep all private evidence outside the checkpoint.");
+    }
+  }
+  if (def.id === PROXY_ROTATION_CASE_ID) {
+    if (outcome === "pass") {
+      const checkpoint = state.cases[def.id];
+      const receipt = stagedProxyRotationReceipt(manualNotes);
+      if (!receipt || !hasLocalProxyRotationReceipt(checkpoint) ||
+          (checkpoint?.status !== "manual_pending" && checkpoint?.status !== "manual_passed")) {
+        throw new Error("LT-DEPLOY-02 requires its named local check and a redacted staged overlap and retirement receipt.");
+      }
+      manualNotes = receipt;
+    } else if (manualNotes) {
+      throw new Error("Record a failed proxy rotation check without notes. Keep deployment evidence private.");
     }
   }
   if (def.id === SIGNED_VENUE_CASE_ID && outcome === "pass") {
@@ -657,6 +684,13 @@ function verifiedStagedCalendarReceipt(checkpoint: CaseCheckpoint | undefined, n
 }
 
 export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined): CaseStatus | undefined {
+  if (checkpoint?.id === PROXY_ROTATION_CASE_ID &&
+      (checkpoint.status === "passed" ||
+        (checkpoint.status === "manual_pending" && !hasLocalProxyRotationReceipt(checkpoint)) ||
+        (checkpoint.status === "manual_passed" &&
+          (!hasLocalProxyRotationReceipt(checkpoint) || !stagedProxyRotationReceipt(checkpoint.manualNotes ?? ""))))) {
+    return "pending";
+  }
   if (checkpoint && isStagedCalendarCase(checkpoint.id) && (checkpoint.status === "passed" ||
     (checkpoint.status === "manual_passed" && !verifiedStagedCalendarReceipt(checkpoint, checkpoint.manualNotes ?? "")))) return "pending";
   if (checkpoint?.id === SIGNED_VENUE_CASE_ID && (checkpoint.status === "passed" || checkpoint.status === "manual_passed") &&
@@ -981,6 +1015,7 @@ export function selectRunnableCases(
     const awaitingLiveMeetupEvidence = def.probeKey === "signed_meetup_feedback_acceptance" &&
       existing?.status === "manual_pending" && hasSignedMeetupFeedbackRun(existing);
     if (effective === "passed" || effective === "manual_passed" ||
+      (def.id === PROXY_ROTATION_CASE_ID && effective === "manual_pending") ||
       awaitingLiveMeetupEvidence ||
       (def.id === TEEN_POLICY_CASE_ID && effective === "manual_pending") ||
       (def.id === CORE_SHARED_LINE_CASE_ID && effective === "manual_pending") ||
