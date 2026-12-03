@@ -8,6 +8,7 @@ import {
 } from "./manifest.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { BACKEND_HEALTH_CASE_ID, BACKEND_HEALTH_TESTS, stagedBackendHealthReceipt } from "./backend-health-receipt.ts";
 import { isStagedCalendarCase, stagedCalendarReceipt } from "./calendar.ts";
 import { hasDayOfCoordinationTests } from "./day-of-coordination-receipt.ts";
 import { LAUNCH_CITIES } from "../../packages/core/src/types.ts";
@@ -90,6 +91,10 @@ export function loadState(
 export function saveState(statePath: string, state: StateFile, now: Date = new Date()): void {
   state.updatedAt = now.toISOString();
   atomicWriteFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+export function caseLogRunId(caseId: string, runId: string): string | undefined {
+  return caseId === MARKETING_PERSONA_CASE_ID || caseId === BACKEND_HEALTH_CASE_ID ? runId : undefined;
 }
 
 export function caseLogPath(logDir: string, caseId: string, runId?: string): string {
@@ -197,7 +202,7 @@ export function resetStateCases(
     const ids = Object.keys(state.cases);
     for (const id of ids) {
       if (logDir) {
-        const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+        const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
         if (existsSync(p)) rmSync(p, { force: true });
       }
     }
@@ -231,13 +236,30 @@ export function resetStateCases(
       resetIds.push(id);
     }
     if (logDir) {
-      const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+      const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
       if (existsSync(p)) rmSync(p, { force: true });
     }
   }
 
   state.updatedAt = now.toISOString();
   return resetIds;
+}
+
+const backendHealthTitles = Object.values(BACKEND_HEALTH_TESTS).flat();
+
+function hasBackendHealthReceipt(checkpoint: CaseCheckpoint | undefined): boolean {
+  if (!checkpoint?.logFile || checkpoint.phase !== 5 || checkpoint.probeKey !== "backend_health_acceptance" || checkpoint.memoizedFromCaseId ||
+    (checkpoint.status !== "manual_pending" && checkpoint.status !== "manual_passed")) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    const verified = log?.details?.verifiedTests;
+    return log?.id === BACKEND_HEALTH_CASE_ID && log.phase === checkpoint.phase && log.probeKey === checkpoint.probeKey &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId && !log.telemetry &&
+      Array.isArray(verified) && verified.length === backendHealthTitles.length &&
+      backendHealthTitles.every((title, index) => verified[index] === title);
+  } catch {
+    return false;
+  }
 }
 
 const observatoryCostTitles = Object.values(OBSERVATORY_COST_TESTS).flat();
@@ -335,6 +357,14 @@ export function markManualCase(
   if (def.probeKey === "marketing_budget_acceptance" && outcome === "pass" &&
     (!notes.trim() || !hasVerifiedMarketingBudgetReceipt(state.cases[def.id]))) {
     throw new Error("LT-MKT-06 requires the authenticated local receipt and notes for the staged cap and real OpenAI fallback.");
+  }
+  if (def.id === BACKEND_HEALTH_CASE_ID && outcome === "pass") {
+    if (!hasBackendHealthReceipt(state.cases[def.id])) {
+      throw new Error("Run both named local backend health checks before staging sign-off.");
+    }
+    const receipt = stagedBackendHealthReceipt(manualNotes);
+    if (!receipt) throw new Error("Provide the redacted staging fault and recovery receipt from the checklist.");
+    manualNotes = receipt;
   }
   if (def.probeKey === "staged_ops_metrics" && outcome === "pass" &&
       (!notes.trim() || !hasStagedOpsMetricsReceipt(state.cases[def.id]))) {
@@ -459,6 +489,13 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
   if (checkpoint?.id === "LT-MCP-01" && checkpoint.probeKey !== "staged_mcp_protocol_matrix" &&
     (checkpoint.status === "passed" || checkpoint.status === "manual_passed")) {
     return "pending";
+  }
+  if (checkpoint?.id === BACKEND_HEALTH_CASE_ID) {
+    if (checkpoint.status === "passed") return "pending";
+    if (checkpoint.status === "manual_pending" || checkpoint.status === "manual_passed") {
+      if (!hasBackendHealthReceipt(checkpoint)) return "pending";
+      if (checkpoint.status === "manual_passed" && !stagedBackendHealthReceipt(checkpoint.manualNotes ?? "")) return "manual_pending";
+    }
   }
   if (checkpoint?.id === "LT-DEPLOY-05" &&
     (checkpoint.status === "passed" || (checkpoint.status === "manual_passed" &&
@@ -612,6 +649,7 @@ export function selectRunnableCases(
       existing?.status === "manual_pending" && hasSignedMeetupFeedbackRun(existing);
     if (effective === "passed" || effective === "manual_passed" || hasSignedVenueBookingReceipt(existing) ||
       awaitingLiveMeetupEvidence ||
+      (def.id === BACKEND_HEALTH_CASE_ID && effective === "manual_pending") ||
       (def.id === MARKETING_CACHE_CASE_ID && existing?.status === "manual_pending" && hasMarketingCacheReceipt(existing)) ||
       (existing?.status === "manual_pending" && hasVerifiedMarketingBudgetReceipt(existing)) ||
       (def.probeKey === "marketing_personas_live" && effective === "manual_pending")) {
