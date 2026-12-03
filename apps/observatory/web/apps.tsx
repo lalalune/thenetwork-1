@@ -14,7 +14,7 @@ import { ago, consoleNav, humanize, localDate } from "./ui.tsx";
 export function AppPage({ view }: { view: ConsoleView }) {
   const s = useStore();
   if (view === "AllAppsView") return <AllApps />;
-  if (view === "PersonView" && s.page.kind === "person") return <PersonView id={s.page.id} />;
+  if (view === "PersonView" && s.page.kind === "person") return <PersonView key={s.page.id} id={s.page.id} />;
   if (view === "NoRoleView") return <EmptyState title="You have no role for an app." />;
   return null;
 }
