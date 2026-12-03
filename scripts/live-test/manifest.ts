@@ -42,6 +42,15 @@ const calendarStageChecklist = [
 export const MARKETING_CACHE_CASE_ID = "LT-MKT-05";
 export const MARKETING_CACHE_TEST_NAME = "LT-MKT-05 isolates preview, provider, and contact cache entries and routes four zero-token tasks";
 
+export const MARKETING_DISCOVERY_CASE = "LT-MKT-15";
+export const MARKETING_DISCOVERY_TESTS = [
+  "LT-MKT-15 discovery returns ranked results when a public source fails",
+  "LT-MKT-15 applies current feed contracts and caps each ranked source",
+  "LT-MKT-15 discovery returns healthy leads when a second source times out",
+] as const;
+export const MARKETING_DISCOVERY_LIVE_BLOCKER =
+  "Live discovery remains open. Reddit requires approved OAuth and the current discovery policy permits only unauthenticated public reads.";
+
 export const OBSERVATORY_COST_CASE_ID = "LT-OBS-06";
 export const OBSERVATORY_COST_TESTS = {
   "apps/observatory/test/cost-total.test.ts": [
@@ -1834,16 +1843,19 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     probeKey: "marketing_live_probe",
   }),
   def({
-    id: "LT-MKT-15",
+    id: MARKETING_DISCOVERY_CASE,
     suite: "mkt",
     title: "Live Open-Web Discovery (POST /api/discovery)",
     mode: "AUTO-LIVE",
-    phase: 2,
-    requiresEnv: ["LIVE_TEST_MARKETING_URL"],
-    requiresMarketingUrl: true,
-    estimatedMaxUsd: 0,
-    cleanupNote: "Read-only open-web discovery against free public APIs.",
-    probeKey: "marketing_live_probe",
+    phase: 3,
+    requiresEnv: [],
+    requiresPostgres: true,
+    cleanupNote: "Disposable local Postgres and source fixtures. Discovery does not persist leads.",
+    probeKey: "marketing_discovery_acceptance",
+    checklist: [
+      "Verify the named authenticated local tests for parsing, rank order, deduplication, timeout, and private contact redaction.",
+      MARKETING_DISCOVERY_LIVE_BLOCKER,
+    ],
   }),
   def({
     id: "LT-MKT-16",

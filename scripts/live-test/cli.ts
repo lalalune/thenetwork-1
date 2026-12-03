@@ -21,6 +21,7 @@ import {
   DEFAULT_LOG_DIR,
   DEFAULT_REPORT_PATH,
   DEFAULT_STATE_PATH,
+  caseLogRunId,
   loadState,
   markManualCase,
   recordCaseResult,
@@ -617,7 +618,7 @@ export async function runCli(opts: CliRunOptions): Promise<number> {
             : result.details,
         };
 
-        const logFile = writeCaseLog(logDir, log, def.probeKey === "marketing_personas_live" ? state.runId : undefined);
+        const logFile = writeCaseLog(logDir, log, caseLogRunId(def.id, state.runId));
         const tokens =
           (log.telemetry?.promptTokens ?? 0) + (log.telemetry?.completionTokens ?? 0);
         recordCaseResult(state, def, {

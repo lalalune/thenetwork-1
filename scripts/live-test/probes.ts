@@ -33,6 +33,8 @@ import {
   FRIENDS_SIGNED_PLAN_TEST,
   FRIENDS_SIGNED_PLAN_TITLES,
   MARKETING_CACHE_TEST_NAME,
+  MARKETING_DISCOVERY_LIVE_BLOCKER,
+  MARKETING_DISCOVERY_TESTS,
   OBSERVATORY_COST_TESTS,
   VENUE_AUDIT_TESTS,
 } from "./manifest.ts";
@@ -1392,6 +1394,52 @@ const vitestReportSchema = Schema.fromJsonString(Schema.Struct({
 const readMarketingCacheTestReport = Schema.decodeUnknownSync(vitestReportSchema);
 const decodeVitestReport = Schema.decodeUnknownOption(vitestReportSchema);
 
+const marketingDiscoveryAcceptance: ProbeHandler = async ctx => {
+  const port = localPostgresPort(ctx.env);
+  if (port === undefined || !await checkTcpPort("127.0.0.1", port)) {
+    return { status: "blocked", summary: "Use a running local test Postgres on a valid OBSERVATORY_PG_PORT other than 54329." };
+  }
+  const dir = mkdtempSync(join(tmpdir(), "network-marketing-discovery-"));
+  try {
+    const testFile = "apps/marketing/test/marketing.integration.test.ts";
+    const reportPath = join(dir, "vitest.json");
+    const proc = runSubprocess(process.execPath, [
+      "node_modules/vitest/vitest.mjs", "run", "--configLoader", "runner", "--no-cache",
+      "--project", "integration", "--maxWorkers=1", "--reporter=json", "--outputFile", reportPath,
+      "--testNamePattern", `(?:${MARKETING_DISCOVERY_TESTS.join("|")})$`, testFile,
+    ], ctx.cwd, {
+      PATH: ctx.env.PATH,
+      HOME: ctx.env.HOME,
+      USER: userInfo().username,
+      TMPDIR: ctx.env.TMPDIR,
+      OBSERVATORY_PG_PORT: String(port),
+      MARKETING_TEST_USE_EXISTING_PG: "1",
+      LIVE_TEST_EXISTING_POSTGRES_ONLY: "1",
+    });
+    const report = existsSync(reportPath) ? decodeVitestReport(readFileSync(reportPath, "utf8")) : Option.none();
+    const reportFile = Option.isSome(report)
+      ? report.value.testResults.find(result => result.name === resolve(realpathSync(ctx.cwd), testFile))
+      : undefined;
+    const verifiedTests = MARKETING_DISCOVERY_TESTS.filter(title =>
+      reportFile?.assertionResults.some(result => result.title === title && result.status === "passed"),
+    );
+    const passed = proc.exitCode === 0 && verifiedTests.length === MARKETING_DISCOVERY_TESTS.length;
+    return {
+      status: passed ? "manual_pending" : "failed",
+      summary: passed
+        ? `Named local discovery tests passed. ${MARKETING_DISCOVERY_LIVE_BLOCKER}`
+        : `Named local discovery tests failed (${verifiedTests.length}/${MARKETING_DISCOVERY_TESTS.length}, exit ${proc.exitCode}). ${failureExcerpt(proc.stderr, proc.stdout)}`.trim(),
+      command: proc.commandLine,
+      exitCode: proc.exitCode,
+      needsScriptReview: !passed,
+      checklist: ctx.caseDef.checklist,
+      details: { verifiedTests },
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
 const marketingCacheAcceptance: ProbeHandler = async ctx => {
   const port = localPostgresPort(ctx.env);
   if (port === undefined || !await checkTcpPort("127.0.0.1", port)) {
@@ -1896,6 +1944,7 @@ export const PROBE_REGISTRY: Record<ProbeKey, ProbeHandler> = {
   observatory_cost_acceptance: observatoryCostAcceptance,
   day_of_coordination_probe: dayOfCoordinationProbe,
   marketing_live_probe: marketingLiveProbe,
+  marketing_discovery_acceptance: marketingDiscoveryAcceptance,
   marketing_cache_acceptance: marketingCacheAcceptance,
   marketing_personas_live: marketingPersonasLiveProbe,
   marketing_budget_acceptance: marketingBudgetAcceptance,

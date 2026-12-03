@@ -5,6 +5,9 @@ import {
   FRIENDS_SIGNED_PLAN_LIVE_RECEIPT,
   FRIENDS_SIGNED_PLAN_PROMPT,
   FRIENDS_SIGNED_PLAN_TITLES,
+  MARKETING_DISCOVERY_CASE,
+  MARKETING_DISCOVERY_LIVE_BLOCKER,
+  MARKETING_DISCOVERY_TESTS,
 } from "./manifest.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -96,6 +99,10 @@ export function caseLogPath(logDir: string, caseId: string, runId?: string): str
   const safeId = caseId.replace(/[^A-Za-z0-9._-]/g, "_");
   const runSuffix = runId ? `.${runId.replace(/[^A-Za-z0-9_-]/g, "_")}` : "";
   return join(logDir, `${safeId}${runSuffix}.json`);
+}
+
+export function caseLogRunId(caseId: string, runId: string): string | undefined {
+  return caseId === MARKETING_PERSONA_CASE_ID || caseId === MARKETING_DISCOVERY_CASE ? runId : undefined;
 }
 
 export function writeCaseLog(logDir: string, log: CaseLog, runId?: string): string {
@@ -197,7 +204,7 @@ export function resetStateCases(
     const ids = Object.keys(state.cases);
     for (const id of ids) {
       if (logDir) {
-        const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+        const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
         if (existsSync(p)) rmSync(p, { force: true });
       }
     }
@@ -231,7 +238,7 @@ export function resetStateCases(
       resetIds.push(id);
     }
     if (logDir) {
-      const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+      const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
       if (existsSync(p)) rmSync(p, { force: true });
     }
   }
@@ -267,6 +274,21 @@ function hasVenueAuditReceipt(checkpoint: CaseCheckpoint): boolean {
       receipt.phase === checkpoint.phase && receipt.status === "manual_pending" && receipt.exitCode === 0 &&
       Array.isArray(tests) && tests.length === VENUE_AUDIT_TESTS.length &&
       VENUE_AUDIT_TESTS.every(name => tests.includes(name));
+  } catch {
+    return false;
+  }
+}
+
+function hasMarketingDiscoveryReceipt(checkpoint: CaseCheckpoint): boolean {
+  if (checkpoint.probeKey !== "marketing_discovery_acceptance" || checkpoint.phase !== 3 ||
+      !checkpoint.logFile || checkpoint.memoizedFromCaseId) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    const tests = log?.details?.verifiedTests;
+    return log?.id === MARKETING_DISCOVERY_CASE && log.probeKey === checkpoint.probeKey && log.phase === 3 &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId &&
+      Array.isArray(tests) && tests.length === MARKETING_DISCOVERY_TESTS.length &&
+      MARKETING_DISCOVERY_TESTS.every((title, index) => tests[index] === title);
   } catch {
     return false;
   }
@@ -309,6 +331,9 @@ export function markManualCase(
   }
   if (def.probeKey === "nyc_pair_acceptance" && outcome === "pass") {
     throw new Error("LT-CORE-14 requires its dedicated signed service and model evidence.");
+  }
+  if (def.id === MARKETING_DISCOVERY_CASE && outcome === "pass") {
+    throw new Error(`${def.id}: ${MARKETING_DISCOVERY_LIVE_BLOCKER}`);
   }
   if (def.id === FRIENDS_SIGNED_PLAN_CASE && outcome === "pass") {
     if (!hasFriendsSignedQualification(state.cases[def.id])) {
@@ -401,6 +426,10 @@ function verifiedStagedCalendarReceipt(checkpoint: CaseCheckpoint | undefined, n
 }
 
 export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined): CaseStatus | undefined {
+  if (checkpoint?.id === MARKETING_DISCOVERY_CASE && (checkpoint.status === "passed" ||
+      checkpoint.status === "manual_passed" || checkpoint.status === "manual_pending")) {
+    return hasMarketingDiscoveryReceipt(checkpoint) ? "manual_pending" : "pending";
+  }
   if (checkpoint && isStagedCalendarCase(checkpoint.id) && (checkpoint.status === "passed" ||
     (checkpoint.status === "manual_passed" && !verifiedStagedCalendarReceipt(checkpoint, checkpoint.manualNotes ?? "")))) return "pending";
   if (checkpoint?.id === "LT-CORE-06" && checkpoint.probeKey !== "signed_venue_rerank" &&
@@ -614,7 +643,8 @@ export function selectRunnableCases(
       awaitingLiveMeetupEvidence ||
       (def.id === MARKETING_CACHE_CASE_ID && existing?.status === "manual_pending" && hasMarketingCacheReceipt(existing)) ||
       (existing?.status === "manual_pending" && hasVerifiedMarketingBudgetReceipt(existing)) ||
-      (def.probeKey === "marketing_personas_live" && effective === "manual_pending")) {
+      ((def.probeKey === "marketing_personas_live" || def.probeKey === "marketing_discovery_acceptance") &&
+        effective === "manual_pending")) {
       skipped.push(def);
       continue;
     }

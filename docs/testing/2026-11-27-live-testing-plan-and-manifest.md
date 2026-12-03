@@ -537,6 +537,8 @@ Use the host account to confirm those settings and delete the test event. The at
 | `LT-MKT-25` | `MANUAL` | 3 | **Social Accounts Warmup, Posting & DM Handoff** | Allowlisted test accounts (X, LI, IG, TikTok, YT Shorts, Reddit, dating apps) | Post 1 linted persona video w/ FTC `#Ad` + Paid Partnership toggle; reply to test-account keyword (`SLOP`/`PEON`/`FRIENDS`/`NTWRK`); human-paced warmup, 0 shadowban, 0 premature URL; `go.<brand>` -> Turnstile -> real app phone handoff outside DMs. | Delete test posts |
 | `LT-MKT-26` | `MANUAL` | 3 | **Craigslist Relay & Inbound Reply Ops + Clickwrap URLs** | Staged Craigslist gig (`evg`/`lbg`/`tlg`) + ops inbox | Verify anonymized `@gigs.craigslist.org` relay routing into ops inbox, screening of `"NYC 18+ CONFIRMED"` vs underage/STOP replies, and live HTTP 200 reachability of `${MARKETING_OPS_BASE_URL}/contractor-terms` and `/release`. | Expire/delete test gig |
 
+Run the local part of `LT-MKT-15` with `pnpm run live-test -- run --phase 3 --only LT-MKT-15` and a disposable local Postgres on `OBSERVATORY_PG_PORT`. The three named tests must pass through the authenticated Marketing endpoint. They check all 11 source adapters using local fixtures, including ProPublica as `irs_990`, and verify rank order, deduplication, a timed-out source, contact redaction, and zero stored leads. The runner keeps the case at `manual_pending`. Live completion requires an owner resolution of the unauthenticated-only discovery policy and [Reddit's approved OAuth requirement](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki), then evidence for the complete approved live source set.
+
 ---
 
 ## 4. Idempotent Automation, Safety Locks & Script-Review Iteration Loop
