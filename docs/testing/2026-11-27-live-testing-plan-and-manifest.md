@@ -457,6 +457,8 @@ A server response or loopback fixture proves its own protocol behavior. Record n
 
 For LT-DEPLOY-02 sign-off, retain the authorized deployment records and route observations privately. In the manual notes submit a JSON object with `environment: "staging"`, `privateReceiptSha256`, `overlap`, and `afterRetirement`. In `overlap`, list all four app IDs (`ntwrk`, `slop`, `peon`, `friends`) exactly once across the nonempty `previousPages` and `currentPages` arrays. Both observation objects require `apiAndMcpReachedAllSites: true` and `edgeRequiredResponses: 0`. Set `afterRetirement.previousBindingRemoved: true` only after the authorized operator confirms removal. Keep key values, signing headers and operator access details out of the receipt.
 
+For LT-DEPLOY-04, keep the authorized staging drill log private. Confirm the two 503 responses on requests that reach the draining handler. Fresh connections may be refused after the listener closes. Submit a JSON receipt with `caseId` (`LT-DEPLOY-04`), `environment` (`staging`), the 40-character `backendRevision`, and the 64-character `privateReceiptSha256`. Include `healthStatus` (503), `healthReason` (`draining`), `newWorkStatus` (503), and `newWorkError` (`shutting_down`). Record `graceMs` and measured `inFlightDrainMs` as whole milliseconds, `inFlightCompleted` and `poolsClosed` as true, `exitCode` as 0, and `clean` as true. Use the receipt as the `--notes` value for `mark-manual LT-DEPLOY-04 --pass` after restoring staging.
+
 ---
 
 ### Suite 6 (`ext`) — External Events (Luma/Meetup/Partiful), Venues & Live Meetup Coordination (`LT-EXT-01` .. `LT-EXT-24`)

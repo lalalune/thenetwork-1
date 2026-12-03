@@ -39,6 +39,7 @@ import { MARKETING_CACHE_REQUESTS } from "./marketing-cache-receipt.ts";
 import { PROXY_ROTATION_CASE_ID, PROXY_ROTATION_TEST, stagedProxyRotationReceipt } from "./proxy-rotation-receipt.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
 import { stagedMarketingQueuePressureReceipt } from "./staged-marketing-queue-pressure.ts";
+import { BACKEND_SHUTDOWN_CASE_ID, stagedBackendShutdownReceipt } from "./staged-backend-shutdown.ts";
 import { isVerifiedStagedOpsMetricsReceipt } from "./staged-ops-metrics.ts";
 import { teenPolicyPromptSha256, verifiedTeenPolicyLiveReceipt } from "./teen-policy-receipt.ts";
 import type {
@@ -485,6 +486,15 @@ export function markManualCase(
   now: Date = new Date(),
 ): CaseCheckpoint {
   let manualNotes = notes.trim();
+  if (def.id === BACKEND_SHUTDOWN_CASE_ID) {
+    if (outcome === "pass") {
+      const receipt = stagedBackendShutdownReceipt(manualNotes);
+      if (!receipt) throw new Error("LT-DEPLOY-04 requires the redacted staged shutdown receipt from the checklist.");
+      manualNotes = receipt;
+    } else if (manualNotes) {
+      throw new Error("Record a failed shutdown check without notes. Keep all private evidence outside the checkpoint.");
+    }
+  }
   if (isStagedCalendarCase(def.id)) {
     if (outcome === "pass") {
       const receipt = verifiedStagedCalendarReceipt(state.cases[def.id], manualNotes);
@@ -690,6 +700,10 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
         (checkpoint.status === "manual_passed" &&
           (!hasLocalProxyRotationReceipt(checkpoint) || !stagedProxyRotationReceipt(checkpoint.manualNotes ?? ""))))) {
     return "pending";
+  }
+  if (checkpoint?.id === BACKEND_SHUTDOWN_CASE_ID && (checkpoint.status === "passed" ||
+    (checkpoint.status === "manual_passed" && !stagedBackendShutdownReceipt(checkpoint.manualNotes ?? "")))) {
+    return "manual_pending";
   }
   if (checkpoint && isStagedCalendarCase(checkpoint.id) && (checkpoint.status === "passed" ||
     (checkpoint.status === "manual_passed" && !verifiedStagedCalendarReceipt(checkpoint, checkpoint.manualNotes ?? "")))) return "pending";

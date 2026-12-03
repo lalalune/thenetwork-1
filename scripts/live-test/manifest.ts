@@ -15,6 +15,7 @@ import {
 import { MARKETING_CACHE_BUDGET_USD } from "./marketing-cache-receipt.ts";
 import { SIGNED_VENUE_CASE_ID } from "./signed-venue-receipt.ts";
 import { PROXY_ROTATION_CASE_ID } from "./proxy-rotation-receipt.ts";
+import { BACKEND_SHUTDOWN_CASE_ID } from "./staged-backend-shutdown.ts";
 
 type CaseInput = Omit<CaseDefinition, "optionalEnv" | "estimatedMaxUsd" | "mutating"> & {
   optionalEnv?: readonly string[];
@@ -1292,7 +1293,7 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     ],
   }),
   def({
-    id: "LT-DEPLOY-04",
+    id: BACKEND_SHUTDOWN_CASE_ID,
     suite: "deploy",
     title: "VibeLang Graceful Shutdown Shell (SIGTERM)",
     mode: "SEMI-AUTO",
@@ -1304,7 +1305,9 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     cleanupNote: "Restart staging backend process after SIGTERM drain drill.",
     probeKey: "manual_checklist_probe",
     checklist: [
-      "Send SIGTERM to staging backend with in-flight request; verify /healthz returns 503 draining and process exits 0 cleanly.",
+      "In the approved staging drill, send SIGTERM with an in-flight request. Observe HTTP 503 draining from /healthz and HTTP 503 shutting_down for new work.",
+      "Confirm the in-flight request completes within the configured grace period, the pools close, and the process logs clean:true and exits 0.",
+      "Restore the staging service and keep the drill evidence private. Record the redacted receipt defined in the live test plan.",
     ],
   }),
   def({
