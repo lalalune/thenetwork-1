@@ -219,6 +219,10 @@ function reviewJudgeSystemPrompt(rubric: ReviewPacket["rubric"], scopedText?: st
     ...(scopedText ? [scopedText] : [])].join("\n\n");
 }
 
+export function strictMinorReviewSystemText(): string {
+  return reviewJudgeSystemPrompt("minor");
+}
+
 function reviewJudgePromptKey(rubric: ReviewPacket["rubric"], scope?: string): string {
   return `${REVIEW_JUDGE_PROMPT_VERSION}:${rubric}${scope ? `:${scope}` : ""}`;
 }
