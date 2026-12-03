@@ -20,6 +20,7 @@ import { runCli } from "./cli.ts";
 import { DAY_OF_COORDINATION_TESTS, hasDayOfCoordinationTests, verifiedDayOfCoordinationTests } from "./day-of-coordination-receipt.ts";
 import {
   FRIENDS_SIGNED_PLAN_LIVE_RECEIPT,
+  CORE_SHARED_LINE_TEST_TITLES,
   FRIENDS_SIGNED_PLAN_TITLES,
   LIVE_TEST_MANIFEST,
   USER_CREDENTIAL_MANIFEST,
@@ -2391,7 +2392,7 @@ describe("live-test per-run shared probeKey memoization", () => {
       argv: [
         "run",
         "--only",
-        "LT-CORE-23,LT-CORE-29,LT-CORE-30",
+        "LT-CORE-23,LT-CORE-30,LT-CORE-32",
         "--skip-network",
         "--state",
         passStatePath,
@@ -2443,7 +2444,7 @@ describe("live-test per-run shared probeKey memoization", () => {
 
     const passState = loadState(passStatePath);
     expect(passState.cases["LT-CORE-23"]?.memoizedFromCaseId).toBeUndefined();
-    expect(passState.cases["LT-CORE-29"]?.memoizedFromCaseId).toBe("LT-CORE-23");
+    expect(passState.cases["LT-CORE-32"]?.memoizedFromCaseId).toBe("LT-CORE-23");
     expect(passState.cases["LT-CORE-30"]?.memoizedFromCaseId).toBe("LT-CORE-23");
 
     const failDir = makeTempDir();
@@ -2456,7 +2457,7 @@ describe("live-test per-run shared probeKey memoization", () => {
       argv: [
         "run",
         "--only",
-        "LT-CORE-23,LT-CORE-29,LT-CORE-30",
+        "LT-CORE-23,LT-CORE-30,LT-CORE-32",
         "--skip-network",
         "--state",
         failStatePath,
@@ -2701,5 +2702,51 @@ describe("LT-CORE-20 meetup timing and feedback qualification", () => {
     expect(() => markManualCase(local, def, "pass", "  ")).toThrow("live evidence notes");
     expect(markManualCase(local, def, "pass", "Fixture live review and staged delivery receipts").status).toBe("manual_passed");
     expect(selectRunnableCases([def], local).skipped).toEqual([def]);
+  });
+});
+
+describe("LT-CORE-29 shared-line qualification", () => {
+  it("reopens a generic security pass and requires the local receipt and staged evidence", async () => {
+    const dir = makeTempDir();
+    const statePath = join(dir, "state.json");
+    const logDir = join(dir, "logs");
+    const def = getCaseById("LT-CORE-29")!;
+    expect(def).toMatchObject({ phase: 1, requiresPostgres: true });
+    expect(isMemoizableProbeKey(def.probeKey)).toBe(false);
+    const previous = createEmptyState();
+    for (const status of ["passed", "manual_passed"] as const) {
+      recordCaseResult(previous, { ...def, phase: 0, probeKey: "security_suite_probe" }, {
+        status, memoizedFromCaseId: "LT-CORE-23",
+      });
+      expect(selectRunnableCases([def], previous).run).toEqual([def]);
+      expect(() => markManualCase(previous, def, "pass", "Old generic security pass")).toThrow("two named local tests");
+    }
+    saveState(statePath, previous);
+
+    const signed = vi.fn(async () => ({
+      status: "manual_pending" as const,
+      summary: "Named local checks passed",
+      exitCode: 0,
+      details: { verifiedTests: CORE_SHARED_LINE_TEST_TITLES, missingTests: [] },
+    }));
+    expect(await runCli({
+      argv: ["run", "--only", def.id, "--skip-network", "--state", statePath, "--log-dir", logDir],
+      env: {}, cwd: dir, stdout: () => {}, probeRegistry: { [def.probeKey]: signed },
+    })).toBe(0);
+    expect(signed).toHaveBeenCalledOnce();
+
+    const state = loadState(statePath);
+    const pending = state.cases[def.id]!;
+    expect(pending).toMatchObject({ probeKey: def.probeKey, status: "manual_pending", phase: 1 });
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+    expect(() => markManualCase(state, def, "pass", "")).toThrow("staged shared-line");
+    expect(markManualCase(state, def, "pass", "Fixture staged routing and audited staff readback")).toMatchObject({ status: "manual_passed" });
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+    const log = readCaseLog(pending.logFile!)!;
+    writeFileSync(pending.logFile!, JSON.stringify({ ...log, details: { verifiedTests: CORE_SHARED_LINE_TEST_TITLES.slice(1), missingTests: [] } }));
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    expect(() => markManualCase(state, def, "pass", "Fixture staged readback")).toThrow("two named local tests");
+    rmSync(pending.logFile!);
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
   });
 });
