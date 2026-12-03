@@ -12,6 +12,7 @@ import {
   type UserCredentialEntry,
 } from "./types.ts";
 import { MARKETING_CACHE_BUDGET_USD } from "./marketing-cache-receipt.ts";
+import { SIGNED_VENUE_CASE_ID } from "./signed-venue-receipt.ts";
 
 type CaseInput = Omit<CaseDefinition, "optionalEnv" | "estimatedMaxUsd" | "mutating"> & {
   optionalEnv?: readonly string[];
@@ -130,9 +131,9 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     probeKey: "llm_live_roundtrip",
   }),
   def({
-    id: "LT-CORE-06",
+    id: SIGNED_VENUE_CASE_ID,
     suite: "core",
-    title: "Venue Top-1 Suggestion, rerankTopVenuesWithLLM & 3 Red-Line Pivots",
+    title: "Venue Top-1, Five-City Live Rerank and Three-Rejection Limit",
     mode: "AUTO-LIVE",
     phase: 0,
     requiresEnv: ["SURPLUS_API_KEY"],
@@ -142,7 +143,9 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     cleanupNote: "Drop each disposable local PostgreSQL fixture after its signed booking replay.",
     probeKey: "signed_venue_rerank",
     checklist: [
-      "Resolve the venue replacement criterion against the approved suggestion flow and verify the resulting serving path.",
+      "Verify five live city bookings, zero requests on signed replay, and the signed 25-point clear winner.",
+      "Verify two distinct compliant replacements; the third signed objection records the private reason and asks for a public spot or pause even with an unused eligible venue.",
+      "Use LT-EXT-19 and LT-CORE-24 for the separate staged venue swap and carrier checks.",
     ],
   }),
   def({
