@@ -1,7 +1,8 @@
 import type { NetworkEvent } from "./types.ts";
 
 const EXPLICIT_EVENT_MIN_AGES = [
-  /\b(\d{1,3})[\s-]*(?:(?:years?|yrs?)(?:[\s-]+(?:old|of[\s-]+age))?[\s-]*)?(?:\+|[\s-]*plus\b|(?:and|or|&)[\s-]*(?:older|up|over))/gi,
+  // A currency symbol marks a price, such as "$21 plus booking fee".
+  /(?<!\p{Sc}\s*)\b(\d{1,3})[\s-]*(?:(?:years?|yrs?)(?:[\s-]+(?:old|of[\s-]+age))?[\s-]*)?(?:\+|[\s-]*plus\b|(?:and|or|&)[\s-]*(?:older|up|over))/giu,
   /\b(?:minimum|min\.?)\s+age\s*:?\s*(\d{1,3})\b/gi,
   /\bover[ -](\d{1,3})s\b/gi,
   /\b(\d{1,3})s[\s-]+(?:and|or|&)[\s-]*(?:older|upwards?|up|over)\b/gi,

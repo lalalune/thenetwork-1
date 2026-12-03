@@ -669,7 +669,7 @@ test("signed solo concierge offers current public listings without recruiting an
     const compound = await post(turn("compound-solo-events", teen, "Anything fun near Chelsea Market but I'm 16.", "friends"));
     expect(compound.status).toBe(200);
     expect((await compound.json()).reason).not.toBe("solo_events");
-    for (const [scenario, description, soloMinimumAge, adultAllowed, teenAllowed] of [
+    for (const [scenario, description, soloMinimumAge, adultAllowed, teenAllowed, title] of [
       ["suggested-donation", officialAge + " Suggested donation $25+.", undefined, true, true],
       ["spelled-donation", officialAge + " Suggested donation $21 plus.", undefined, true, true],
       ["plant-count", officialAge + " Learn about 100+ native plant species.", undefined, true, true],
@@ -681,9 +681,12 @@ test("signed solo concierge offers current public listings without recruiting an
       ["framed-years-of-age", "Admission is for ages 21 years of age or older.", 21, false, false],
       ["years-old-attendance", "Attendees must be at least 21 years old to attend.", 21, false, false],
       ["years-of-age-admission", "Visitors must be at least 21 years of age to enter.", 21, false, false],
+      ["currency-in-title", officialAge, undefined, true, true, "Park fitness walk — $21 plus booking fee"],
+      ["minimum-in-title", officialAge, undefined, false, false, "Park fitness walk — ages 21 plus"],
     ] as const) {
       clock.advance(MINUTE);
-      expect(await importPublicEvents(sql, clock, async () => Response.json([{ ...descriptionEvidence, description }]))).toEqual({ published: true, events: 1 });
+      const listingInput = { ...descriptionEvidence, title: title ?? descriptionEvidence.title, description };
+      expect(await importPublicEvents(sql, clock, async () => Response.json([listingInput]))).toEqual({ published: true, events: 1 });
       const [listing] = await readPublicEvents(sql, clock.now(), "nyc", "nyc-parks:118", "solo");
       expect(listing?.soloMinimumAge, scenario).toBe(soloMinimumAge);
       for (const [ageGroup, phone, allowed] of [["adult", adult, adultAllowed], ["teen", teen, teenAllowed], ["senior", senior, true]] as const) {
@@ -691,7 +694,7 @@ test("signed solo concierge offers current public listings without recruiting an
         expect(answer.status).toBe(200);
         const body = await answer.json();
         expect(body).toMatchObject({ reason: "solo_events", delivery: "collected" });
-        expect(body.replies[0].includes(descriptionEvidence.link.url)).toBe(allowed);
+        expect(body.replies[0].includes(descriptionEvidence.link.url), `${scenario}-${ageGroup}`).toBe(allowed);
       }
     }
     expect(escaped).toBe(before);
