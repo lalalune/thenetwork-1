@@ -19,6 +19,9 @@ import {
   MARKETING_PLAYBOOK_INTAKE_TESTS,
   MARKETING_QUEUE_PRESSURE_CASE_ID,
   MARKETING_QUEUE_PRESSURE_TEST_NAME,
+  MARKETING_DISCOVERY_CASE,
+  MARKETING_DISCOVERY_LIVE_BLOCKER,
+  MARKETING_DISCOVERY_TESTS,
 } from "./manifest.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -122,7 +125,7 @@ export function saveState(statePath: string, state: StateFile, now: Date = new D
 export function caseLogRunId(caseId: string, runId: string): string | undefined {
   return caseId === MARKETING_PERSONA_CASE_ID || caseId === SIGNED_VENUE_CASE_ID || caseId === BACKEND_HEALTH_CASE_ID
     || caseId === MATCHMAKER_ROUTING_CASE_ID || caseId === PROXY_ROTATION_CASE_ID || caseId === PUBLIC_PARKS_CASE_ID
-    || MARKETING_PLAYBOOK_INTAKE_TESTS.has(caseId) ? runId : undefined;
+    || caseId === MARKETING_DISCOVERY_CASE || MARKETING_PLAYBOOK_INTAKE_TESTS.has(caseId) ? runId : undefined;
 }
 
 export function caseLogPath(logDir: string, caseId: string, runId?: string): string {
@@ -439,6 +442,21 @@ function hasSharedLineReceipt(checkpoint: CaseCheckpoint): boolean {
   }
 }
 
+function hasMarketingDiscoveryReceipt(checkpoint: CaseCheckpoint): boolean {
+  if (checkpoint.probeKey !== "marketing_discovery_acceptance" || checkpoint.phase !== 3 ||
+      !checkpoint.logFile || checkpoint.memoizedFromCaseId) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    const tests = log?.details?.verifiedTests;
+    return log?.id === MARKETING_DISCOVERY_CASE && log.probeKey === checkpoint.probeKey && log.phase === 3 &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId &&
+      Array.isArray(tests) && tests.length === MARKETING_DISCOVERY_TESTS.length &&
+      MARKETING_DISCOVERY_TESTS.every((title, index) => tests[index] === title);
+  } catch {
+    return false;
+  }
+}
+
 function hasSignedMeetupFeedbackRun(checkpoint: CaseCheckpoint | undefined): boolean {
   if (checkpoint?.probeKey !== "signed_meetup_feedback_acceptance" || !checkpoint.logFile) return false;
   const log = readCaseLog(checkpoint.logFile);
@@ -561,6 +579,9 @@ export function markManualCase(
   }
   if (def.probeKey === "nyc_pair_acceptance" && outcome === "pass") {
     throw new Error("LT-CORE-14 requires its dedicated signed service and model evidence.");
+  }
+  if (def.id === MARKETING_DISCOVERY_CASE && outcome === "pass") {
+    throw new Error(`${def.id}: ${MARKETING_DISCOVERY_LIVE_BLOCKER}`);
   }
   if (def.id === FRIENDS_SIGNED_PLAN_CASE && outcome === "pass") {
     if (!hasFriendsSignedQualification(state.cases[def.id])) {
@@ -729,6 +750,10 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
   if (checkpoint?.id === BACKEND_SHUTDOWN_CASE_ID && (checkpoint.status === "passed" ||
     (checkpoint.status === "manual_passed" && !stagedBackendShutdownReceipt(checkpoint.manualNotes ?? "")))) {
     return "manual_pending";
+  }
+  if (checkpoint?.id === MARKETING_DISCOVERY_CASE && (checkpoint.status === "passed" ||
+      checkpoint.status === "manual_passed" || checkpoint.status === "manual_pending")) {
+    return hasMarketingDiscoveryReceipt(checkpoint) ? "manual_pending" : "pending";
   }
   if (checkpoint && isStagedCalendarCase(checkpoint.id) && (checkpoint.status === "passed" ||
     (checkpoint.status === "manual_passed" && !verifiedStagedCalendarReceipt(checkpoint, checkpoint.manualNotes ?? "")))) return "pending";
@@ -1075,7 +1100,8 @@ export function selectRunnableCases(
       (def.id === MARKETING_QUEUE_PRESSURE_CASE_ID && effective === "manual_pending") ||
       (def.id === MARKETING_CACHE_CASE_ID && existing?.status === "manual_pending" && hasMarketingCacheReceipt(existing)) ||
       (existing?.status === "manual_pending" && hasVerifiedMarketingBudgetReceipt(existing)) ||
-      (def.probeKey === "marketing_personas_live" && effective === "manual_pending")) {
+      ((def.probeKey === "marketing_personas_live" || def.probeKey === "marketing_discovery_acceptance") &&
+        effective === "manual_pending")) {
       skipped.push(def);
       continue;
     }
