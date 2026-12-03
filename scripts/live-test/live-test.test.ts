@@ -22,6 +22,8 @@ import {
   FRIENDS_SIGNED_PLAN_LIVE_RECEIPT,
   FRIENDS_SIGNED_PLAN_TITLES,
   LIVE_TEST_MANIFEST,
+  MATCHMAKER_ROUTING_CASE_ID,
+  MATCHMAKER_ROUTING_TEST,
   USER_CREDENTIAL_MANIFEST,
   VENUE_AUDIT_TESTS,
   getCaseById,
@@ -49,6 +51,7 @@ import {
   redactText,
 } from "./safety.ts";
 import {
+  caseLogRunId,
   createEmptyState,
   loadState,
   markManualCase,
@@ -686,6 +689,52 @@ describe("LT-CORE-08 photo-rating evidence", () => {
     const recorded = loadState(state);
     expect(recorded.cases["LT-CORE-08"]).toMatchObject({ status: "manual_passed", probeKey: "photo_rating_checklist", manualNotes: notes });
     expect(selectRunnableCases(LIVE_TEST_MANIFEST, recorded, { only: ["LT-CORE-08"], phase: 0 }).run).toEqual([]);
+  });
+});
+
+describe("LT-EXT-10 matchmaker routing qualification", () => {
+  it("reruns generic passes and keeps the verified local result pending for serving evidence", async () => {
+    const def = getCaseById(MATCHMAKER_ROUTING_CASE_ID)!;
+    expect(def).toMatchObject({ phase: 4, mode: "SEMI-AUTO", requiresPostgres: true, requiresEnv: [], probeKey: "matchmaker_routing_acceptance" });
+    expect(isMemoizableProbeKey(def.probeKey)).toBe(false);
+    const dir = makeTempDir();
+    const statePath = join(dir, "state.json");
+    const state = createEmptyState();
+    for (const status of ["passed", "manual_passed"] as const) {
+      recordCaseResult(state, { ...def, phase: 0, probeKey: "security_suite_probe" }, { status, manualNotes: "Old suite" });
+      expect(selectRunnableCases([def], state, { phase: 4 }).run).toEqual([def]);
+      expect(buildReportSummary([def], state, statePath).totals).toMatchObject({ pending: 1, passed: 0, manual_passed: 0 });
+    }
+    const log = (verifiedTest: string, exitCode = 0) => writeCaseLog(dir, {
+      id: def.id, suite: def.suite, phase: def.phase, mode: def.mode, probeKey: def.probeKey,
+      startedAt: "2026-12-01T00:00:00Z", finishedAt: "2026-12-01T00:00:01Z", durationMs: 1000,
+      status: "manual_pending", summary: "Fixture matchmaker routing receipt", exitCode,
+      safety: { allowlistChecks: 0, canaryLeaks: 0, minorContacts: 0, liveSendBlocked: 0 },
+      details: { verifiedTest },
+    }, caseLogRunId(def.id, state.runId));
+    recordCaseResult(state, def, { status: "manual_pending", logFile: log(MATCHMAKER_ROUTING_TEST, 1) });
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    const logFile = log(MATCHMAKER_ROUTING_TEST);
+    recordCaseResult(state, def, { status: "manual_pending", logFile });
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+    saveState(statePath, state);
+    const errors: string[] = [];
+    expect(await runCli({ argv: ["mark-manual", def.id, "--pass", "--notes", "Looks fine", "--state", statePath], env: {}, stderr: line => errors.push(line) })).toBe(1);
+    expect(errors.join("\n")).toContain("durable serving cap enforcement");
+    expect(buildReportSummary([def], loadState(statePath), statePath).totals).toMatchObject({ manual_pending: 1, manual_passed: 0 });
+    expect(resetStateCases(state, def.id, dir)).toEqual([def.id]);
+    expect(existsSync(logFile)).toBe(false);
+  });
+
+  it("needs loopback PostgreSQL even when a remote database URL is present", async () => {
+    const def = getCaseById(MATCHMAKER_ROUTING_CASE_ID)!;
+    const env = { NETWORK_DATABASE_URL: "postgres://db.example.invalid/example" };
+    const unavailable = await runPreflight([def], { env, postgresReachableOverride: false });
+    expect(unavailable.cases[0]).toMatchObject({ classification: "blocked", reasons: [expect.stringContaining("Postgres not reachable on 127.0.0.1")] });
+    const invalid = await runPreflight([def], { env: { ...env, OBSERVATORY_PG_PORT: "54329" }, skipNetworkChecks: true });
+    expect(invalid.cases[0]).toMatchObject({ classification: "blocked", reasons: [expect.stringContaining("54329")] });
+    const ready = await runPreflight([def], { env: {}, postgresReachableOverride: true });
+    expect(ready.cases[0]).toMatchObject({ classification: "ready", missingEnv: [] });
   });
 });
 

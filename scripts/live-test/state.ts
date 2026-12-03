@@ -5,6 +5,8 @@ import {
   FRIENDS_SIGNED_PLAN_LIVE_RECEIPT,
   FRIENDS_SIGNED_PLAN_PROMPT,
   FRIENDS_SIGNED_PLAN_TITLES,
+  MATCHMAKER_ROUTING_CASE_ID,
+  MATCHMAKER_ROUTING_TEST,
 } from "./manifest.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -90,6 +92,10 @@ export function loadState(
 export function saveState(statePath: string, state: StateFile, now: Date = new Date()): void {
   state.updatedAt = now.toISOString();
   atomicWriteFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+export function caseLogRunId(caseId: string, runId: string): string | undefined {
+  return caseId === MARKETING_PERSONA_CASE_ID || caseId === MATCHMAKER_ROUTING_CASE_ID ? runId : undefined;
 }
 
 export function caseLogPath(logDir: string, caseId: string, runId?: string): string {
@@ -197,7 +203,7 @@ export function resetStateCases(
     const ids = Object.keys(state.cases);
     for (const id of ids) {
       if (logDir) {
-        const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+        const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
         if (existsSync(p)) rmSync(p, { force: true });
       }
     }
@@ -231,13 +237,25 @@ export function resetStateCases(
       resetIds.push(id);
     }
     if (logDir) {
-      const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+      const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
       if (existsSync(p)) rmSync(p, { force: true });
     }
   }
 
   state.updatedAt = now.toISOString();
   return resetIds;
+}
+
+function hasMatchmakerRoutingReceipt(checkpoint: CaseCheckpoint): boolean {
+  if (!checkpoint.logFile || checkpoint.phase !== 4 || checkpoint.probeKey !== "matchmaker_routing_acceptance" || checkpoint.memoizedFromCaseId) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    return log?.id === MATCHMAKER_ROUTING_CASE_ID && log.phase === checkpoint.phase && log.probeKey === checkpoint.probeKey &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId && !log.telemetry &&
+      log.details?.verifiedTest === MATCHMAKER_ROUTING_TEST;
+  } catch {
+    return false;
+  }
 }
 
 const observatoryCostTitles = Object.values(OBSERVATORY_COST_TESTS).flat();
@@ -300,6 +318,9 @@ export function markManualCase(
   }
   if (def.probeKey === "photo_rating_checklist" && outcome === "pass" && !notes.trim()) {
     throw new Error("LT-CORE-08 requires evidence notes for the fitted photo-rating, provider, and Postgres checks.");
+  }
+  if (def.id === MATCHMAKER_ROUTING_CASE_ID && outcome === "pass") {
+    throw new Error("LT-EXT-10 remains open for an authorized outcome source, durable serving cap enforcement and staged evidence.");
   }
   if (def.id === OBSERVATORY_COST_CASE_ID && outcome === "pass") {
     if (!hasObservatoryCostReceipt(state.cases[def.id])) {
@@ -421,6 +442,10 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
     (checkpoint.status === "passed" || (checkpoint.status === "manual_passed" &&
       (!checkpoint.manualNotes?.trim() || !hasVerifiedMarketingBudgetReceipt(checkpoint))))) {
     return "pending";
+  }
+  if (checkpoint?.id === MATCHMAKER_ROUTING_CASE_ID &&
+    (checkpoint.status === "passed" || checkpoint.status === "manual_passed" || checkpoint.status === "manual_pending")) {
+    return hasMatchmakerRoutingReceipt(checkpoint) ? "manual_pending" : "pending";
   }
   if (checkpoint?.id === OBSERVATORY_COST_CASE_ID &&
     (checkpoint.status === "passed" || (checkpoint.status === "manual_passed" &&
@@ -612,6 +637,7 @@ export function selectRunnableCases(
       existing?.status === "manual_pending" && hasSignedMeetupFeedbackRun(existing);
     if (effective === "passed" || effective === "manual_passed" || hasSignedVenueBookingReceipt(existing) ||
       awaitingLiveMeetupEvidence ||
+      (def.id === MATCHMAKER_ROUTING_CASE_ID && effective === "manual_pending") ||
       (def.id === MARKETING_CACHE_CASE_ID && existing?.status === "manual_pending" && hasMarketingCacheReceipt(existing)) ||
       (existing?.status === "manual_pending" && hasVerifiedMarketingBudgetReceipt(existing)) ||
       (def.probeKey === "marketing_personas_live" && effective === "manual_pending")) {
