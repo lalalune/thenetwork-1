@@ -262,6 +262,8 @@ const readStagedPlaybookIntakeReceipt = Schema.decodeUnknownOption(Schema.fromJs
     bffRomanceRefused: Schema.Literal(true),
     partifulRestrictedContentRefused: Schema.Literal(true),
     reportsRecorded: Schema.Literal(2),
+    status: Schema.Literal("suspended"),
+    reason: Schema.Literal("user_reports_circuit_breaker"),
     effectiveDailyCap: Schema.Literal(0),
   }),
   Schema.Struct({
