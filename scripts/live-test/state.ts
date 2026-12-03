@@ -5,6 +5,8 @@ import {
   FRIENDS_SIGNED_PLAN_TITLES,
   TEEN_POLICY_CASE_ID,
   TEEN_POLICY_TEST_TITLES,
+  CORE_SHARED_LINE_CASE_ID,
+  CORE_SHARED_LINE_TEST_TITLES,
 } from "./manifest.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -299,6 +301,22 @@ function teenPolicyReceiptRevision(checkpoint: CaseCheckpoint): string | undefin
   }
 }
 
+function hasSharedLineReceipt(checkpoint: CaseCheckpoint): boolean {
+  if (checkpoint.probeKey !== "core_shared_line_acceptance" || checkpoint.memoizedFromCaseId || !checkpoint.logFile) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    const verified = log?.details?.verifiedTests;
+    const missing = log?.details?.missingTests;
+    return log?.id === CORE_SHARED_LINE_CASE_ID && log.probeKey === checkpoint.probeKey && log.phase === 1 &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId &&
+      Array.isArray(verified) && verified.length === CORE_SHARED_LINE_TEST_TITLES.length &&
+      CORE_SHARED_LINE_TEST_TITLES.every((title, index) => verified[index] === title) &&
+      Array.isArray(missing) && missing.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 function hasSignedMeetupFeedbackRun(checkpoint: CaseCheckpoint | undefined): boolean {
   if (checkpoint?.probeKey !== "signed_meetup_feedback_acceptance" || !checkpoint.logFile) return false;
   const log = readCaseLog(checkpoint.logFile);
@@ -393,6 +411,13 @@ export function markManualCase(
     }
     manualNotes = receipt;
   }
+  if (def.id === CORE_SHARED_LINE_CASE_ID && outcome === "pass") {
+    const checkpoint = state.cases[def.id];
+    if (!checkpoint || (checkpoint.status !== "manual_pending" && checkpoint.status !== "manual_passed") ||
+      !hasSharedLineReceipt(checkpoint) || !manualNotes) {
+      throw new Error("LT-CORE-29 requires its two named local tests and evidence notes for the staged shared-line and admin walkthrough.");
+    }
+  }
   if (def.probeKey === "signed_meetup_feedback_acceptance" && outcome === "pass") {
     const checkpoint = state.cases[def.id];
     if (!(checkpoint?.status === "manual_pending" || checkpoint?.status === "manual_passed") ||
@@ -480,6 +505,13 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
     (checkpoint.status === "manual_passed" || (checkpoint.status === "passed" &&
       (checkpoint.probeKey !== "nyc_pair_acceptance" || checkpoint.memoizedFromCaseId !== undefined)))) {
     return "pending";
+  }
+  if (checkpoint?.id === CORE_SHARED_LINE_CASE_ID) {
+    if (checkpoint.status === "passed") return "pending";
+    if (checkpoint.status === "manual_pending" || checkpoint.status === "manual_passed") {
+      if (!hasSharedLineReceipt(checkpoint)) return "pending";
+      if (checkpoint.status === "manual_passed" && !checkpoint.manualNotes?.trim()) return "manual_pending";
+    }
   }
   if (checkpoint?.id === "LT-CORE-20" &&
     (checkpoint.status === "passed" || (checkpoint.status === "manual_passed" &&
@@ -664,6 +696,7 @@ export function selectRunnableCases(
     if (effective === "passed" || effective === "manual_passed" || hasSignedVenueBookingReceipt(existing) ||
       awaitingLiveMeetupEvidence ||
       (def.id === TEEN_POLICY_CASE_ID && effective === "manual_pending") ||
+      (def.id === CORE_SHARED_LINE_CASE_ID && effective === "manual_pending") ||
       (def.id === MARKETING_CACHE_CASE_ID && existing?.status === "manual_pending" && hasMarketingCacheReceipt(existing)) ||
       (existing?.status === "manual_pending" && hasVerifiedMarketingBudgetReceipt(existing)) ||
       (def.probeKey === "marketing_personas_live" && effective === "manual_pending")) {
