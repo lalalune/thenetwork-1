@@ -677,6 +677,10 @@ test("signed solo concierge offers current public listings without recruiting an
       ["minimum-to-participate", officialAge + " Must be at least 18 to participate.", 18, true, false],
       ["spelled-minimum", "Admission is for ages 21 plus.", 21, false, false],
       ["hyphenated-minimum", officialAge + " Admission is 21-plus.", 21, false, false],
+      ["standalone-years-of-age", "21 years of age or older.", 21, false, false],
+      ["framed-years-of-age", "Admission is for ages 21 years of age or older.", 21, false, false],
+      ["years-old-attendance", "Attendees must be at least 21 years old to attend.", 21, false, false],
+      ["years-of-age-admission", "Visitors must be at least 21 years of age to enter.", 21, false, false],
     ] as const) {
       clock.advance(MINUTE);
       expect(await importPublicEvents(sql, clock, async () => Response.json([{ ...descriptionEvidence, description }]))).toEqual({ published: true, events: 1 });

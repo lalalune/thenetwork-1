@@ -17,11 +17,11 @@ const MAX_AGE_EVIDENCE_DESCRIPTION_LENGTH = 4_096;
 const ALL_AGES_STATEMENT = /^open to all ages(?: and abilities)?\.$/iu;
 const AGE_CONDITION = /\b(?:ages?|aged|adults?|accompan\w+|children|families|guardians?|kids?|minors?|older|over|parents?|teens?|under|underage|younger|youth)\b/iu;
 const SOLO_AGE_DENIAL = /\b(?:not (?:open to |suitable for |for )?all ages|(?:adult|parent|guardian) must accompany|must be accompanied by (?:an? )?(?:adult|parent|guardian))\b/iu;
-const SOLO_MINIMUM_TO_ATTEND = /\bmust be (?:at least )?(\d{1,3})(?:\s*\+)? to (?:attend|enter|participate|register)\b/giu;
-const SOLO_STANDALONE_MINIMUM = /^\d{1,3}\s*\+\.$/u;
+const SOLO_MINIMUM_TO_ATTEND = /\bmust be (?:at least )?(\d{1,3})(?:\s+years?(?:\s+(?:old|of\s+age))?)?(?:\s*\+)? to (?:attend|enter|participate|register)\b/giu;
+const SOLO_STANDALONE_MINIMUM = /^\d{1,3}(?:\s*\+|\s+years?\s+of\s+age\s+(?:and|or|&)\s+(?:older|up|over))\.$/iu;
 const SOLO_FRAMED_AGES = [
   /\b(?:adults?[ -]only|for adults|(?:minimum|min\.?)\s+age\s*:?\s*\d{1,3})\b/giu,
-  /\b(?:ages?|aged|admission is|entry is)\s*:?\s*\d{1,3}\s*(?:(?:years?|yrs?)(?:\s+old)?\s+)?(?:\+|[\s-]+plus\b|(?:and|or|&)\s*(?:older|up|over)\b)/giu,
+  /\b(?:ages?|aged|admission is|entry is)\s*:?\s*\d{1,3}\s*(?:(?:years?|yrs?)(?:\s+(?:old|of\s+age))?\s+)?(?:\+|[\s-]+plus\b|(?:and|or|&)\s*(?:older|up|over)\b)/giu,
   /\bages?\s*:?\s*\d{1,3}\s*(?:[-–—]|\bto\b)\s*\d{1,3}\b/giu,
 ];
 
