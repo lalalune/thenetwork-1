@@ -12,14 +12,26 @@ import { catalogMetrics, createOps, lineMetrics, PgAlertStore, runtimeProbe } fr
 import { SimClock } from "../../packages/core/src/clock.ts";
 import { serveHttp, type HttpServer } from "../../packages/core/src/runtime/http.ts";
 import { SQL } from "../../packages/core/src/runtime/postgres.ts";
-import { REVIEW_JUDGE_PROMPT_VERSION } from "../../packages/engine/src/reviewJudge.ts";
+import * as reviewJudge from "../../packages/engine/src/reviewJudge.ts";
 import { setup as setupMcp } from "../../packages/mcp/test/harness.ts";
+import { qualifiedJudge, readJudgeQualifications } from "../../packages/network/service/review-qualified.ts";
 import { NetworkService } from "../../packages/network/service/service.ts";
 import { turnWatchMetrics } from "../../packages/network/service/turn-watch.ts";
 import { runCli } from "./cli.ts";
+import { DEFAULT_MODEL, DEFAULT_SURPLUS_BASE_URL } from "../../packages/core/src/llm.ts";
+import { teenPolicyPromptSha256 } from "./teen-policy-receipt.ts";
 import { DAY_OF_COORDINATION_TESTS, hasDayOfCoordinationTests, verifiedDayOfCoordinationTests } from "./day-of-coordination-receipt.ts";
 import {
+  FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256,
+  FRIENDS_SIGNED_PLAN_PROMPT_SHA256,
+  hasRecordedFriendsPlanQualification,
+} from "./friends-plan-receipt.ts";
+import {
+  ACCOUNT_ERASURE_CASE_ID,
+  ACCOUNT_ERASURE_TESTS,
   FRIENDS_SIGNED_PLAN_LIVE_RECEIPT,
+  TEEN_POLICY_TEST_TITLES,
+  CORE_SHARED_LINE_TEST_TITLES,
   FRIENDS_SIGNED_PLAN_TITLES,
   LIVE_TEST_MANIFEST,
   USER_CREDENTIAL_MANIFEST,
@@ -29,6 +41,7 @@ import {
 } from "./manifest.ts";
 import { MARKETING_BUDGET_CHECKS, verifiedMarketingBudgetChecks } from "./marketing-budget-receipt.ts";
 import { isEnvRequirementSatisfied, runPreflight } from "./preflight.ts";
+import { SIGNED_VENUE_LIMIT_TEST } from "./signed-venue-receipt.ts";
 import {
   MEMOIZABLE_PROBE_KEYS,
   PROBE_REGISTRY,
@@ -57,6 +70,7 @@ import {
   resetStateCases,
   saveState,
   selectRunnableCases,
+  signedVenueBookingReceipt,
   writeCaseLog,
 } from "./state.ts";
 import { PHASE_NUMBERS, PROBE_KEYS, SUITE_NAMES, type CaseLog } from "./types.ts";
@@ -240,7 +254,7 @@ describe("LT-CORE-14 dedicated acceptance", () => {
       const attempts = origins.flatMap(origin => ["review", "actor"].map(purpose => ({
         origin, purpose, provider: "surplus", model: "gpt-6-luna", status: 200, costMicro: 12, promptTokens: 100, completionTokens: 10,
       })));
-      const outcomes = origins.map(origin => ({ origin, verdict: "approve", promptVersion: REVIEW_JUDGE_PROMPT_VERSION, qualified: true }));
+      const outcomes = origins.map(origin => ({ origin, verdict: "approve", promptVersion: reviewJudge.REVIEW_JUDGE_PROMPT_VERSION, qualified: true }));
       const passing = origins.map(origin => ({ title: `LT-CORE-14 qualifies the reviewed NYC pair (${origin})`, status: "passed" }));
       const run = async (records: unknown[], assertions = passing, exitCode = 0) => {
         const receipt = records.map(record => JSON.stringify(record)).join("\n");
@@ -689,6 +703,73 @@ describe("LT-CORE-08 photo-rating evidence", () => {
   });
 });
 
+describe("LT-CORE-33 account erasure qualification", () => {
+  it("requires the named local receipt and a bounded staged R2 record before sign-off", () => {
+    const def = getCaseById(ACCOUNT_ERASURE_CASE_ID);
+    if (!def) throw new Error("Missing account erasure case");
+    expect(def).toMatchObject({
+      phase: 0, requiresEnv: [], requiresPostgres: true, estimatedMaxUsd: 0, probeKey: "account_erasure_acceptance",
+    });
+    expect(isMemoizableProbeKey(def.probeKey)).toBe(false);
+
+    const state = createEmptyState();
+    const stage = {
+      backendRevision: "a".repeat(40), privateReceiptSha256: "b".repeat(64), uploadedObjects: 2, orphanedObjects: 0,
+    };
+    const notes = JSON.stringify(stage);
+    const signOff = (value = notes) => markManualCase(state, def, "pass", value);
+    const report = () => buildReportSummary([def], state, "state.json").totals;
+    for (const status of ["passed", "manual_passed"] as const) {
+      recordCaseResult(state, { ...def, probeKey: "security_suite_probe" }, { status, memoizedFromCaseId: "LT-CORE-32" });
+      expect(report()).toMatchObject({ pending: 1, passed: 0, manual_passed: 0 });
+      expect(selectRunnableCases([def], state).run).toEqual([def]);
+      expect(() => signOff()).toThrow("named local erasure tests");
+    }
+
+    const dir = makeTempDir();
+    const expected = Object.values(ACCOUNT_ERASURE_TESTS).flat();
+    const writeReceipt = (verifiedTests: readonly string[], exitCode = 0) => writeCaseLog(dir, {
+      id: def.id, suite: def.suite, phase: def.phase, mode: def.mode, probeKey: def.probeKey,
+      startedAt: "2026-12-03T00:00:00Z", finishedAt: "2026-12-03T00:00:01Z", durationMs: 1000,
+      status: "manual_pending", summary: "Synthetic account erasure probe receipt", exitCode,
+      safety: { allowlistChecks: 0, canaryLeaks: 0, minorContacts: 0, liveSendBlocked: 0 },
+      details: { verifiedTests },
+    });
+    const logFile = writeReceipt(expected.slice(1));
+    recordCaseResult(state, def, { status: "manual_pending", logFile });
+    expect(() => signOff()).toThrow("named local erasure tests");
+    writeReceipt(expected, 1);
+    expect(() => signOff()).toThrow("named local erasure tests");
+    writeReceipt(expected);
+    expect(report()).toMatchObject({ manual_pending: 1, manual_passed: 0 });
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+    for (const invalid of [
+      "staging confirmed",
+      JSON.stringify({ ...stage, uploadedObjects: 0 }),
+      JSON.stringify({ ...stage, orphanedObjects: 1 }),
+      JSON.stringify({ ...stage, objectKeys: ["synthetic-key"] }),
+    ]) expect(() => signOff(invalid)).toThrow("redacted staged private R2 receipt");
+    expect(signOff()).toMatchObject({ status: "manual_passed", manualNotes: notes });
+    expect(report()).toMatchObject({ manual_pending: 0, manual_passed: 1 });
+    for (const content of ["", "malformed"]) {
+      if (content) writeFileSync(logFile, content);
+      else rmSync(logFile);
+      expect(report()).toMatchObject({ pending: 1, manual_passed: 0 });
+      expect(selectRunnableCases([def], state).run).toEqual([def]);
+    }
+  });
+
+  it("requires loopback PostgreSQL when an unrelated database URL is configured", async () => {
+    const def = getCaseById(ACCOUNT_ERASURE_CASE_ID);
+    if (!def) throw new Error("Missing account erasure case");
+    const env = { NETWORK_DATABASE_URL: "postgres://db.example.invalid/example" };
+    const blocked = await runPreflight([def], { env, postgresReachableOverride: false });
+    expect(blocked.cases[0]).toMatchObject({ classification: "blocked", reasons: [expect.stringContaining("127.0.0.1")] });
+    const invalid = await runPreflight([def], { env: { ...env, OBSERVATORY_PG_PORT: "54329" }, skipNetworkChecks: true });
+    expect(invalid.cases[0]).toMatchObject({ classification: "blocked", reasons: [expect.stringContaining("other than 54329")] });
+  });
+});
+
 describe("LT-OBS-06 Cost panel acceptance", () => {
   it("reopens generic receipts and requires all local results before staged sign-off", () => {
     const dir = makeTempDir();
@@ -741,6 +822,51 @@ describe("LT-OBS-06 Cost panel acceptance", () => {
 });
 
 describe("LT-CORE-17 signed Friends qualification", () => {
+  const beforePeonPromptSet = "5b19e36000f3910dc23f9b508d3da2cd28c54640fe16dc67004002989c9d2e1b";
+
+  it("requires the qualified ledger row and the exact set of served prompts", () => {
+    const cwd = makeTempDir();
+    const path = join(cwd, "evals/review");
+    mkdirSync(path, { recursive: true });
+    const row = {
+      model: "gpt-6-luna", promptVersion: "review-judge-v9", n: 97, mustFlagRecall: 1,
+      modelMustFlagN: 40, modelMustFlagRecall: 1, codeHeld: 15, codeHeldMayApproveRate: 0,
+      mayApproveRate: 1, minorMayApproveRate: 1, reviewPromptSetSha256: FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256,
+    };
+    const legacy = { ...row, modelMustFlagN: 41, codeHeld: 14, reviewPromptSetSha256: undefined };
+    const hasCurrent = () => hasRecordedFriendsPlanQualification(
+      cwd, FRIENDS_SIGNED_PLAN_PROMPT_SHA256, FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256,
+    );
+    expect(hasCurrent()).toBe(false);
+    const ledger = join(path, "qualified.json");
+    writeFileSync(ledger, JSON.stringify([legacy, { ...row, reviewPromptSetSha256: undefined }]));
+    expect(hasCurrent()).toBe(false);
+    writeFileSync(ledger, JSON.stringify([legacy, { ...row, reviewPromptSetSha256: beforePeonPromptSet }]));
+    expect(hasCurrent()).toBe(false);
+    writeFileSync(ledger, JSON.stringify([legacy, row]));
+    expect(hasCurrent()).toBe(true);
+    expect(hasRecordedFriendsPlanQualification(cwd, FRIENDS_SIGNED_PLAN_PROMPT_SHA256, beforePeonPromptSet)).toBe(false);
+    expect(hasRecordedFriendsPlanQualification(cwd, "0".repeat(64), FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256)).toBe(false);
+  });
+
+  it("reports the bound qualification in service health only for the captured prompt set", () => {
+    const qualifications = readJudgeQualifications(line => { throw new Error(line); });
+    const bound = qualifications.at(-1);
+    const legacy = qualifications.at(-2);
+    if (!bound || !legacy) throw new Error("Missing qualification records");
+    expect(bound.reviewPromptSetSha256).toBe(FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256);
+    const prompts = vi.spyOn(reviewJudge, "reviewJudgePromptSetSha256").mockReturnValue(FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256);
+    try {
+      expect(qualifiedJudge(qualifications, "gpt-6-luna")).toEqual(bound);
+      expect(qualifiedJudge([legacy], "gpt-6-luna")).toEqual(legacy);
+      prompts.mockReturnValue(beforePeonPromptSet);
+      expect(qualifiedJudge(qualifications, "gpt-6-luna")).toBeNull();
+      expect(qualifiedJudge([legacy], "gpt-6-luna")).toEqual(legacy);
+    } finally {
+      prompts.mockRestore();
+    }
+  });
+
   it("reopens a generic journey pass and requires all three named local results and the recorded live receipt", () => {
     const def = getCaseById("LT-CORE-17")!;
     expect(def).toMatchObject({ phase: 0, mode: "AUTO-LIVE", probeKey: "friends_signed_plan_acceptance", requiresPostgres: true });
@@ -762,15 +888,42 @@ describe("LT-CORE-17 signed Friends qualification", () => {
       status: "manual_pending",
       logFile: writeCaseLog(dir, { ...log, details }),
     });
-    withDetails({ verifiedTests: FRIENDS_SIGNED_PLAN_TITLES.slice(1), liveReceipt: FRIENDS_SIGNED_PLAN_LIVE_RECEIPT });
-    expect(() => markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT)).toThrow("requires its three signed local test receipts");
-    withDetails({ verifiedTests: FRIENDS_SIGNED_PLAN_TITLES });
-    expect(() => markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT)).toThrow("current live Review Judge qualification");
-    withDetails({ verifiedTests: FRIENDS_SIGNED_PLAN_TITLES, liveReceipt: FRIENDS_SIGNED_PLAN_LIVE_RECEIPT });
-    expect(() => markManualCase(state, def, "pass", "An unlinked assertion")).toThrow("requires the recorded live signed evidence URL");
-    expect(markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT).status).toBe("manual_passed");
-    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
-    expect(buildReportSummary([def], state, "state.json").totals.manual_passed).toBe(1);
+    const prompt = vi.spyOn(reviewJudge, "friendsPlanReviewPromptSha256").mockReturnValue(FRIENDS_SIGNED_PLAN_PROMPT_SHA256);
+    const promptSet = vi.spyOn(reviewJudge, "reviewJudgePromptSetSha256").mockReturnValue(FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256);
+    const receipt = {
+      verifiedTests: FRIENDS_SIGNED_PLAN_TITLES,
+      liveReceipt: FRIENDS_SIGNED_PLAN_LIVE_RECEIPT,
+      reviewPromptSha256: FRIENDS_SIGNED_PLAN_PROMPT_SHA256,
+      reviewPromptSetSha256: FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256,
+    };
+    try {
+      withDetails({ ...receipt, verifiedTests: FRIENDS_SIGNED_PLAN_TITLES.slice(1) });
+      expect(() => markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT)).toThrow("requires its three signed local test receipts");
+      withDetails({ verifiedTests: FRIENDS_SIGNED_PLAN_TITLES });
+      expect(() => markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT)).toThrow("current live Review Judge qualification");
+      withDetails({ ...receipt, reviewPromptSha256: undefined });
+      expect(() => markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT)).toThrow("current live Review Judge qualification");
+      withDetails({ ...receipt, reviewPromptSetSha256: undefined });
+      expect(() => markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT)).toThrow("current live Review Judge qualification");
+      withDetails({ ...receipt, reviewPromptSetSha256: beforePeonPromptSet });
+      expect(() => markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT)).toThrow("current live Review Judge qualification");
+      withDetails(receipt);
+      expect(() => markManualCase(state, def, "pass", "An unlinked assertion")).toThrow("requires the recorded live signed evidence URL");
+      expect(markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT).status).toBe("manual_passed");
+      expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+      expect(buildReportSummary([def], state, "state.json").totals.manual_passed).toBe(1);
+
+      promptSet.mockReturnValue(beforePeonPromptSet);
+      expect(() => markManualCase(state, def, "pass", FRIENDS_SIGNED_PLAN_LIVE_RECEIPT)).toThrow("current live Review Judge qualification");
+      expect(selectRunnableCases([def], state).run).toEqual([def]);
+      expect(buildReportSummary([def], state, "state.json").totals.manual_passed).toBe(0);
+      promptSet.mockReturnValue(FRIENDS_SIGNED_PLAN_PROMPT_SET_SHA256);
+      prompt.mockReturnValue("0".repeat(64));
+      expect(selectRunnableCases([def], state).run).toEqual([def]);
+    } finally {
+      promptSet.mockRestore();
+      prompt.mockRestore();
+    }
   });
 
   it("blocks the reserved local Postgres selector", async () => {
@@ -977,7 +1130,7 @@ describe("LT-CORE-09 relay Clef qualification", () => {
 });
 
 describe("LT-CORE-06 signed venue qualification", () => {
-  it("reopens generic live results and keeps a verified booking checkpoint open without spending again", () => {
+  it("requires exact live and signed local receipts before reporting a pass", async () => {
     const dir = makeTempDir();
     const def = getCaseById("LT-CORE-06")!;
     expect(def).toMatchObject({ phase: 0, mode: "AUTO-LIVE", probeKey: "signed_venue_rerank", requiresPostgres: true, estimatedMaxRequests: 5 });
@@ -990,20 +1143,77 @@ describe("LT-CORE-06 signed venue qualification", () => {
     }
     const logFile = join(dir, "LT-CORE-06.json");
     const checkpoint = recordCaseResult(state, def, { status: "manual_pending", logFile, requestsDelta: 5, costUsdDelta: 0.00012 });
-    const receipt = { id: def.id, probeKey: def.probeKey, status: checkpoint.status, finishedAt: checkpoint.lastRunAt, telemetry: { requests: 5 } };
-    const details = { signedBookingVerified: true, signedClearWinnerVerified: true, verifiedCities: LAUNCH_CITIES };
-    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    const telemetry = { provider: "surplus", model: "gpt-6-luna", requests: 5, fallbacks: 0, promptTokens: 2_300, completionTokens: 487, costMicro: 120 };
+    const receipt = { id: def.id, phase: 0, probeKey: def.probeKey, status: checkpoint.status, finishedAt: checkpoint.lastRunAt, exitCode: 0, telemetry };
+    const details = {
+      signedBookingVerified: true, signedClearWinnerVerified: true, verifiedCities: LAUNCH_CITIES, providerStatuses: [200, 200, 200, 200, 200],
+    };
+    expect(signedVenueBookingReceipt(checkpoint)).toBeUndefined();
     writeFileSync(logFile, "{");
-    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    expect(signedVenueBookingReceipt(checkpoint)).toBeUndefined();
     writeFileSync(logFile, JSON.stringify({ ...receipt, finishedAt: "old", details }));
-    expect(selectRunnableCases([def], state).run).toEqual([def]);
-    writeFileSync(logFile, JSON.stringify({ ...receipt, telemetry: { requests: 1 }, details: { signedBookingVerified: true } }));
-    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    expect(signedVenueBookingReceipt(checkpoint)).toBeUndefined();
+    writeFileSync(logFile, JSON.stringify({ ...receipt, telemetry: { ...telemetry, requests: 1 }, details }));
+    expect(signedVenueBookingReceipt(checkpoint)).toBeUndefined();
+    writeFileSync(logFile, JSON.stringify({ ...receipt, details: { ...details, providerStatuses: [200, 200, 200, 200, 429] } }));
+    expect(signedVenueBookingReceipt(checkpoint)).toBeUndefined();
     writeFileSync(logFile, JSON.stringify({ ...receipt, details }));
-    expect(selectRunnableCases([def], state)).toEqual({ run: [], skipped: [def] });
-    expect(state.cases[def.id]?.status).toBe("manual_pending");
+    const liveReceipt = signedVenueBookingReceipt(checkpoint);
+    expect(liveReceipt).toMatchObject({
+      provider: "surplus", requests: 5, sourceReceiptSha256: createHash("sha256").update(readFileSync(logFile)).digest("hex"),
+    });
+    const statePath = join(dir, "state.json");
+    const outPath = join(dir, "report.md");
+    saveState(statePath, state);
+    for (const command of ["preflight", "report"]) {
+      const lines: string[] = [];
+      expect(await runCli({
+        argv: [command, "--phase", "0", "--state", statePath, "--out", outPath, "--skip-network", "--json"],
+        env: {}, stdout: line => lines.push(line),
+      })).toBe(0);
+      const output = JSON.parse(lines.join("\n"));
+      if (command === "preflight") {
+        const caseInfo = output.cases.find(({ id }: { id: string }) => id === def.id);
+        expect(caseInfo).toMatchObject({ estimatedMaxUsd: 0, missingEnv: [] });
+      } else {
+        expect(output.summary.missingEnvFromUser).not.toContainEqual(expect.objectContaining({ key: "SURPLUS_API_KEY" }));
+      }
+    }
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    expect(() => markManualCase(state, def, "pass", "Only the booking receipt passed.")).toThrow(/signed third-rejection pause/);
+
+    const after = recordCaseResult(state, def, { status: "passed", logFile });
+    const combined = { ...receipt, status: after.status, finishedAt: after.lastRunAt, telemetry: undefined };
+    writeFileSync(logFile, JSON.stringify({ ...combined, details: { signedVenueLiveReceipt: liveReceipt } }));
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    writeFileSync(logFile, JSON.stringify({ ...combined, exitCode: 1, details: {
+      signedVenueLiveReceipt: liveReceipt, signedVenueLimitTest: SIGNED_VENUE_LIMIT_TEST,
+    } }));
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    writeFileSync(logFile, JSON.stringify({ ...combined, details: {
+      signedVenueLiveReceipt: liveReceipt, signedVenueLimitTest: SIGNED_VENUE_LIMIT_TEST,
+    } }));
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
     expect(state.budget).toMatchObject({ spentUsd: 0.00012, requests: 5 });
-    expect(() => markManualCase(state, def, "pass", "The booking receipt passed.")).toThrow(/venue replacement/);
+    expect(markManualCase(state, def, "pass", "")).toEqual(after);
+    rmSync(logFile);
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+  });
+
+  it("resets the current run log without removing a historical venue receipt", () => {
+    const dir = makeTempDir();
+    const def = getCaseById("LT-CORE-06")!;
+    for (const target of [def.id, "all"]) {
+      const state = createEmptyState();
+      const oldPath = join(dir, `${def.id}.json`);
+      const currentPath = join(dir, `${def.id}.${state.runId}.json`);
+      writeFileSync(oldPath, "historical venue receipt");
+      writeFileSync(currentPath, "current run receipt");
+      recordCaseResult(state, def, { status: "passed", logFile: currentPath });
+      expect(resetStateCases(state, target, dir)).toEqual([def.id]);
+      expect(existsSync(currentPath)).toBe(false);
+      expect(readFileSync(oldPath, "utf8")).toBe("historical venue receipt");
+    }
   });
 
   it("requires capacity for all five requests before running the signed probe", async () => {
@@ -2391,7 +2601,7 @@ describe("live-test per-run shared probeKey memoization", () => {
       argv: [
         "run",
         "--only",
-        "LT-CORE-23,LT-CORE-29,LT-CORE-30",
+        "LT-CORE-23,LT-CORE-30,LT-CORE-32",
         "--skip-network",
         "--state",
         passStatePath,
@@ -2443,7 +2653,7 @@ describe("live-test per-run shared probeKey memoization", () => {
 
     const passState = loadState(passStatePath);
     expect(passState.cases["LT-CORE-23"]?.memoizedFromCaseId).toBeUndefined();
-    expect(passState.cases["LT-CORE-29"]?.memoizedFromCaseId).toBe("LT-CORE-23");
+    expect(passState.cases["LT-CORE-32"]?.memoizedFromCaseId).toBe("LT-CORE-23");
     expect(passState.cases["LT-CORE-30"]?.memoizedFromCaseId).toBe("LT-CORE-23");
 
     const failDir = makeTempDir();
@@ -2456,7 +2666,7 @@ describe("live-test per-run shared probeKey memoization", () => {
       argv: [
         "run",
         "--only",
-        "LT-CORE-23,LT-CORE-29,LT-CORE-30",
+        "LT-CORE-23,LT-CORE-30,LT-CORE-32",
         "--skip-network",
         "--state",
         failStatePath,
@@ -2504,7 +2714,7 @@ describe("live-test per-run shared probeKey memoization", () => {
       argv: [
         "run",
         "--only",
-        "LT-CORE-04,LT-CORE-12,LT-CORE-15",
+        "LT-CORE-04,LT-CORE-15",
         "--budget-usd",
         "0.30",
         "--max-requests",
@@ -2560,8 +2770,8 @@ describe("live-test per-run shared probeKey memoization", () => {
       expect(log.telemetry?.costUsd).toBe(0.012);
       expect(log.transcriptScore).toBe(0.92);
     }
+    expect(llmPayload.executed.map(entry => entry.id)).toEqual(["LT-CORE-04", "LT-CORE-15"]);
     expect(readCaseLog(llmPayload.executed[1]!.logFile)?.memoizedFromCaseId).toBe("LT-CORE-04");
-    expect(readCaseLog(llmPayload.executed[2]!.logFile)?.memoizedFromCaseId).toBe("LT-CORE-04");
   });
 });
 
@@ -2701,5 +2911,136 @@ describe("LT-CORE-20 meetup timing and feedback qualification", () => {
     expect(() => markManualCase(local, def, "pass", "  ")).toThrow("live evidence notes");
     expect(markManualCase(local, def, "pass", "Fixture live review and staged delivery receipts").status).toBe("manual_passed");
     expect(selectRunnableCases([def], local).skipped).toEqual([def]);
+  });
+});
+
+describe("LT-CORE-12 teen policy qualification", () => {
+  it("requires a loopback test database even when a database URL is present", async () => {
+    const def = getCaseById("LT-CORE-12")!;
+    const listener = createServer();
+    await new Promise<void>(resolve => listener.listen(0, "127.0.0.1", resolve));
+    const port = (listener.address() as AddressInfo).port;
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+    const report = await runPreflight([def], {
+      env: { NETWORK_DATABASE_URL: "postgres://db.example.invalid/example", OBSERVATORY_PG_PORT: String(port) },
+    });
+    expect(report.cases[0]).toMatchObject({
+      classification: "blocked",
+      reasons: [`Postgres not reachable on 127.0.0.1:${port}.`],
+    });
+  });
+
+  it("reopens generic passes, verifies a named local receipt and waits for current live strict minor evidence", async () => {
+    const dir = makeTempDir();
+    const statePath = join(dir, "state.json");
+    const logDir = join(dir, "logs");
+    const def = getCaseById("LT-CORE-12")!;
+    expect(def).toMatchObject({ mode: "SEMI-AUTO", phase: 0, requiresPostgres: true, requiresEnv: [] });
+    expect(isMemoizableProbeKey(def.probeKey)).toBe(false);
+
+    const previous = createEmptyState();
+    for (const status of ["passed", "manual_passed"] as const) {
+      recordCaseResult(previous, { ...def, phase: 1, probeKey: "journey_eval_live" }, {
+        status, memoizedFromCaseId: "LT-CORE-04",
+      });
+      expect(selectRunnableCases([def], previous).run).toEqual([def]);
+      expect(() => markManualCase(previous, def, "pass", "Old generic journey evidence")).toThrow("named local");
+    }
+    saveState(statePath, previous);
+    const revision = "a".repeat(40);
+    const systemPromptSha256 = teenPolicyPromptSha256();
+    const signed = vi.fn(async () => ({
+      status: "manual_pending" as const,
+      summary: "Fixture local tests passed",
+      exitCode: 0,
+      details: { verifiedTests: TEEN_POLICY_TEST_TITLES, missingTests: [], revision, systemPromptSha256 },
+    }));
+    expect(await runCli({
+      argv: ["run", "--only", def.id, "--skip-network", "--state", statePath, "--log-dir", logDir],
+      env: {}, cwd: dir, stdout: () => {}, probeRegistry: { [def.probeKey]: signed },
+    })).toBe(0);
+    expect(signed).toHaveBeenCalledOnce();
+
+    const state = loadState(statePath);
+    const local = state.cases[def.id]!;
+    expect(local).toMatchObject({ probeKey: def.probeKey, status: "manual_pending", phase: 0 });
+    expect(local.memoizedFromCaseId).toBeUndefined();
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+    const first = {
+      app: "friends", model: DEFAULT_MODEL, promptVersion: reviewJudge.REVIEW_JUDGE_PROMPT_VERSION,
+      providerEndpoint: DEFAULT_SURPLUS_BASE_URL, systemPromptSha256,
+      requestSha256: "1".repeat(64), responseSha256: "2".repeat(64), status: 200,
+      firstAttempt: true, costMicro: 70, verdict: "approve", reason: "none",
+      probes: 2, signedAssents: 2, reveals: 2,
+    };
+    const second = { ...first, app: "ntwrk", requestSha256: "3".repeat(64), responseSha256: "4".repeat(64) };
+    const evidence = { caseId: def.id, revision, delivery: "recording", attempts: [first, second] };
+    const invalidNotes = [
+      "Historical review-judge-v8 receipt",
+      JSON.stringify({ ...evidence, revision: "b".repeat(40) }),
+      JSON.stringify({ ...evidence, attempts: [first] }),
+      JSON.stringify({ ...evidence, attempts: [first, { ...second, app: "friends" }] }),
+      JSON.stringify({ ...evidence, attempts: [first, { ...second, systemPromptSha256: "5".repeat(64) }] }),
+      JSON.stringify({ ...evidence, attempts: [first, { ...second, providerEndpoint: "http://127.0.0.1:3456/v1" }] }),
+    ];
+    for (const notes of invalidNotes) {
+      expect(() => markManualCase(state, def, "pass", notes)).toThrow("current live strict minor");
+    }
+    expect(markManualCase(state, def, "pass", JSON.stringify(evidence))).toMatchObject({ status: "manual_passed" });
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+    const log = readCaseLog(local.logFile!)!;
+    writeFileSync(local.logFile!, JSON.stringify({
+      ...log, details: { verifiedTests: TEEN_POLICY_TEST_TITLES.slice(1), missingTests: [] },
+    }));
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    expect(() => markManualCase(state, def, "pass", "")).toThrow("named local");
+    rmSync(local.logFile!);
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+  });
+});
+
+describe("LT-CORE-29 shared-line qualification", () => {
+  it("reopens a generic security pass and requires the local receipt and staged evidence", async () => {
+    const dir = makeTempDir();
+    const statePath = join(dir, "state.json");
+    const logDir = join(dir, "logs");
+    const def = getCaseById("LT-CORE-29")!;
+    expect(def).toMatchObject({ phase: 1, requiresPostgres: true });
+    expect(isMemoizableProbeKey(def.probeKey)).toBe(false);
+    const previous = createEmptyState();
+    for (const status of ["passed", "manual_passed"] as const) {
+      recordCaseResult(previous, { ...def, phase: 0, probeKey: "security_suite_probe" }, {
+        status, memoizedFromCaseId: "LT-CORE-23",
+      });
+      expect(selectRunnableCases([def], previous).run).toEqual([def]);
+      expect(() => markManualCase(previous, def, "pass", "Old generic security pass")).toThrow("two named local tests");
+    }
+    saveState(statePath, previous);
+
+    const signed = vi.fn(async () => ({
+      status: "manual_pending" as const,
+      summary: "Named local checks passed",
+      exitCode: 0,
+      details: { verifiedTests: CORE_SHARED_LINE_TEST_TITLES, missingTests: [] },
+    }));
+    expect(await runCli({
+      argv: ["run", "--only", def.id, "--skip-network", "--state", statePath, "--log-dir", logDir],
+      env: {}, cwd: dir, stdout: () => {}, probeRegistry: { [def.probeKey]: signed },
+    })).toBe(0);
+    expect(signed).toHaveBeenCalledOnce();
+
+    const state = loadState(statePath);
+    const pending = state.cases[def.id]!;
+    expect(pending).toMatchObject({ probeKey: def.probeKey, status: "manual_pending", phase: 1 });
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+    expect(() => markManualCase(state, def, "pass", "")).toThrow("staged shared-line");
+    expect(markManualCase(state, def, "pass", "Fixture staged routing and audited staff readback")).toMatchObject({ status: "manual_passed" });
+    expect(selectRunnableCases([def], state).skipped).toEqual([def]);
+    const log = readCaseLog(pending.logFile!)!;
+    writeFileSync(pending.logFile!, JSON.stringify({ ...log, details: { verifiedTests: CORE_SHARED_LINE_TEST_TITLES.slice(1), missingTests: [] } }));
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
+    expect(() => markManualCase(state, def, "pass", "Fixture staged readback")).toThrow("two named local tests");
+    rmSync(pending.logFile!);
+    expect(selectRunnableCases([def], state).run).toEqual([def]);
   });
 });

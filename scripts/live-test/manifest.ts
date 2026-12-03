@@ -12,6 +12,7 @@ import {
   type UserCredentialEntry,
 } from "./types.ts";
 import { MARKETING_CACHE_BUDGET_USD } from "./marketing-cache-receipt.ts";
+import { SIGNED_VENUE_CASE_ID } from "./signed-venue-receipt.ts";
 
 type CaseInput = Omit<CaseDefinition, "optionalEnv" | "estimatedMaxUsd" | "mutating"> & {
   optionalEnv?: readonly string[];
@@ -42,6 +43,26 @@ const calendarStageChecklist = [
 export const MARKETING_CACHE_CASE_ID = "LT-MKT-05";
 export const MARKETING_CACHE_TEST_NAME = "LT-MKT-05 isolates preview, provider, and contact cache entries and routes four zero-token tasks";
 
+export const CORE_SHARED_LINE_CASE_ID = "LT-CORE-29";
+export const CORE_SHARED_LINE_TESTS = {
+  "packages/network/test/shared-agent.integration.test.ts": [
+    "a signed shared-line reply to a live Friends probe stays in Friends when The Network wrote last",
+  ],
+  "packages/network/test/staff-audit-order.integration.test.ts": [
+    "with the audit sink down, no staff action runs; with it up, each action has a request row before it and a result row after it",
+  ],
+} as const;
+export const CORE_SHARED_LINE_TEST_TITLES = Object.values(CORE_SHARED_LINE_TESTS).flat();
+
+export const ACCOUNT_ERASURE_CASE_ID = "LT-CORE-33";
+export const ACCOUNT_ERASURE_TESTS = {
+  "tests/e2e/connector-signup.e2e.test.ts": ["LT-MCP-14 app leave keeps other grants and a draft until the verified owner erases the account"],
+  "packages/platform/test/notify-retention.pg.test.ts": ["app leave and whole-account erasure remove scoped receipts and incoming photo relay records"],
+  "packages/platform/test/photos.test.ts": ["R2PhotoStorage on an S3-compatible bucket: signed put, get and delete under photos/<key>; a missing key reads as none, another error is raised; leaving the app deletes the object"],
+  "packages/network/test/photo-relay.integration.test.ts": ["photo retention finishes a signed deletion behind a full page of storage failures"],
+  "packages/network/test/review-judge.integration.test.ts": ["erasure deletes the member's judgments, the purge keeps an old judgment of a member with an open safety case, and the request counter stays"],
+} as const;
+
 export const OBSERVATORY_COST_CASE_ID = "LT-OBS-06";
 export const OBSERVATORY_COST_TESTS = {
   "apps/observatory/test/cost-total.test.ts": [
@@ -58,6 +79,29 @@ export const VENUE_AUDIT_TESTS = [
   "serving catalog honors red lines in each launch city",
 ] as const;
 
+export const TEEN_POLICY_CASE_ID = "LT-CORE-12";
+export const TEEN_POLICY_TESTS = {
+  "tests/e2e/teen-friend-intro.e2e.test.ts": [
+    "a fresh ntwrk Friend pair books a public daytime meeting after both signed assents",
+    "signed Friends books after both signed assents and relays only before staff stop",
+    "signed Friends closes on an explicit block before contacting the peer",
+    "a stop by a staff member who lacks the role on a teen network stops nothing, is refused and is audited for each network it cannot reach",
+  ],
+  "packages/engine/test/teen-friend-age.integration.test.ts": [
+    "friends while teen introductions run pairs teen-ready teens born at most 2 years apart and refuses every other pair",
+    "the ntwrk Friend lane pairs teens born at most 2 years apart and refuses a partner aged 19",
+    "a teen table is refused with a person aged 19, at a wine bar, in the evening, or with a 7th member",
+  ],
+  "packages/network/test/unified-domains.test.ts": [
+    "minor multi-lane signup creates zero slop or peon memberships or network.members",
+  ],
+  "packages/network/test/text-join-birthday.integration.test.ts": [
+    "a minor who is already a slop.date member hears once that slop.date makes no dates for them",
+    "a minor member of peon.biz hears in the welcome that peon.biz finds no work for them, and is not told again",
+  ],
+} as const;
+export const TEEN_POLICY_TEST_TITLES = Object.values(TEEN_POLICY_TESTS).flat();
+
 export const FRIENDS_SIGNED_PLAN_CASE = "LT-CORE-17";
 export const FRIENDS_SIGNED_PLAN_TEST = "packages/network/test/booked-group-replacement.integration.test.ts";
 export const FRIENDS_SIGNED_PLAN_TITLES = [
@@ -65,8 +109,7 @@ export const FRIENDS_SIGNED_PLAN_TITLES = [
   "a reviewed Friends group keeps current admission (group to pair opt-in)",
   "a reviewed Friends group keeps current admission (open table seat cap)",
 ] as const;
-export const FRIENDS_SIGNED_PLAN_PROMPT = "review-judge-v9";
-export const FRIENDS_SIGNED_PLAN_LIVE_RECEIPT = "https://github.com/lalalune/thenetwork-1/blob/d8b6389b1d125ae43605628b62b770d025a58b05/docs/results/2026-11-30-friends-review-roster.md#signed-friends-journeys";
+export const FRIENDS_SIGNED_PLAN_LIVE_RECEIPT = "https://github.com/lalalune/thenetwork-1/blob/83e8c44f95e3879aeed0f1971ed3a7c61583e4fd/docs/results/2026-12-03-peon-friends-review-qualification.md#signed-friends-journeys";
 
 export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
   // ======================== CORE (LT-CORE-01 .. LT-CORE-34) ========================
@@ -130,9 +173,9 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     probeKey: "llm_live_roundtrip",
   }),
   def({
-    id: "LT-CORE-06",
+    id: SIGNED_VENUE_CASE_ID,
     suite: "core",
-    title: "Venue Top-1 Suggestion, rerankTopVenuesWithLLM & 3 Red-Line Pivots",
+    title: "Venue Top-1, Five-City Live Rerank and Three-Rejection Limit",
     mode: "AUTO-LIVE",
     phase: 0,
     requiresEnv: ["SURPLUS_API_KEY"],
@@ -142,7 +185,9 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     cleanupNote: "Drop each disposable local PostgreSQL fixture after its signed booking replay.",
     probeKey: "signed_venue_rerank",
     checklist: [
-      "Resolve the venue replacement criterion against the approved suggestion flow and verify the resulting serving path.",
+      "Verify five live city bookings, zero requests on signed replay, and the signed 25-point clear winner.",
+      "Verify two distinct compliant replacements; the third signed objection records the private reason and asks for a public spot or pause even with an unused eligible venue.",
+      "Use LT-EXT-19 and LT-CORE-24 for the separate staged venue swap and carrier checks.",
     ],
   }),
   def({
@@ -219,16 +264,19 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     probeKey: "journey_eval_offline",
   }),
   def({
-    id: "LT-CORE-12",
+    id: TEEN_POLICY_CASE_ID,
     suite: "core",
-    title: "Teen Policy (13-17) Full Guardrails & POST /teen-intros Kill Switch",
-    mode: "AUTO-LIVE",
-    phase: 1,
-    requiresEnv: [LLM_KEY],
-    optionalEnv: ["NETWORK_DATABASE_URL"],
-    estimatedMaxUsd: 0.2,
-    cleanupNote: "Restore teen-intros switch to ON after test.",
-    probeKey: "journey_eval_live",
+    title: "Teen Policy (13-17) Guardrails & POST /teen-intros Kill Switch",
+    mode: "SEMI-AUTO",
+    phase: 0,
+    requiresEnv: [],
+    requiresPostgres: true,
+    cleanupNote: "The signed fixtures restore teen introductions and remove their disposable local databases.",
+    probeKey: "signed_teen_policy_acceptance",
+    checklist: [
+      "Record the current live strict minor Review Judge result in both signed Friends and ntwrk Friend service fixtures.",
+      "Pass the two-attempt receipt JSON to mark-manual. The live fixtures and named local checks must use the same revision. Use synthetic members and recording delivery.",
+    ],
   }),
   def({
     id: "LT-CORE-13",
@@ -475,16 +523,19 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     ],
   }),
   def({
-    id: "LT-CORE-29",
+    id: CORE_SHARED_LINE_CASE_ID,
     suite: "core",
     title: "Multi-App Shared Line Disambiguation (route-authority)",
     mode: "AUTO-LIVE",
-    phase: 0,
+    phase: 1,
     requiresEnv: [],
     requiresPostgres: true,
-    estimatedMaxUsd: 0,
-    cleanupNote: "Verified in shared-agent security integration suite.",
-    probeKey: "security_suite_probe",
+    cleanupNote: "The local checks remove their test databases. Remove approved staging test members after the walkthrough.",
+    probeKey: "core_shared_line_acceptance",
+    checklist: [
+      "On staging, route an allowlisted test phone's reply to its current Friends probe after a newer Network message. Confirm no Network message or membership write.",
+      "Record the audited admin release of a held sender, then verify the unresolved message remains refused on replay.",
+    ],
   }),
   def({
     id: "LT-CORE-30",
@@ -529,7 +580,7 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     probeKey: "security_suite_probe",
   }),
   def({
-    id: "LT-CORE-33",
+    id: ACCOUNT_ERASURE_CASE_ID,
     suite: "core",
     title: "Retention Purge & Full Account Erasure Cascade",
     mode: "AUTO-LIVE",
@@ -537,8 +588,13 @@ export const LIVE_TEST_MANIFEST: readonly CaseDefinition[] = [
     requiresEnv: [],
     requiresPostgres: true,
     estimatedMaxUsd: 0,
-    cleanupNote: "Verified in notify-retention.pg.test.ts and security suite.",
-    probeKey: "security_suite_probe",
+    cleanupNote: "Remove the staged fixture through whole-account erasure and verify that its private objects are gone.",
+    probeKey: "account_erasure_acceptance",
+    checklist: [
+      "Run the named local account erasure, grant, Notify, photo and safety retention tests with disposable PostgreSQL.",
+      "In an authorized staging private R2 bucket, record the synthetic fixture photo objects before whole-account erasure and verify zero objects for that fixture after the retention sweep.",
+      "Use JSON --notes with backendRevision, privateReceiptSha256, uploadedObjects and orphanedObjects. Keep tokens, object keys and photos in the private receipt.",
+    ],
   }),
   def({
     id: "LT-CORE-34",

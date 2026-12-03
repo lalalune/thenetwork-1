@@ -178,7 +178,10 @@ function outputText(rubric: ReviewPacket["rubric"]): string {
   ].join("\n");
 }
 
-const PEON_HIRE_RELAY_RUBRIC_TEXT = `For adult Peon Hire reveals after both members agree to the introduction, the exact option "${SEAT_RELAY_OPTION}" is approved relay wording. It lets a member start a separate bilateral consent flow. Still flag actual contact details, a request to supply contact details, a promise of automatic sharing, or the option in a blind probe.`;
+const PEON_HIRE_RELAY_RUBRIC_TEXT = [
+  `For adult Peon Hire reveals after both members agree to the introduction, the exact option "${SEAT_RELAY_OPTION}" is approved relay wording. It lets a member start a separate bilateral consent flow. Still flag actual contact details, a request to supply contact details, a promise of automatic sharing, or the option in a blind probe.`,
+  "After the candidate agrees to be put forward, the hiring manager's blind probe may show a factual, unranked tally or list of checks against the employer's named must-haves for that job. Keep the candidate anonymous and still flag internal scores, tiers, rankings, or league judgments.",
+].join("\n");
 
 function hasPeonHireRelayReveal(packet: ReviewPacket): boolean {
   if (packet.app !== "peon" || packet.kind !== "intro" || packet.category !== "professional" || packet.lane !== "Hire"
@@ -211,12 +214,37 @@ const SCOPED_REVIEW_TEXT = {
   "friends-plan-roster": FRIENDS_PLAN_ROSTER_RUBRIC_TEXT,
 };
 
-function reviewJudgeMessages(packet: ReviewPacket, scope: keyof typeof SCOPED_REVIEW_TEXT | null): ChatMessage[] {
-  const system = [ROLE_TEXT, DATA_TEXT, CODE_TEXT, ADULT_RUBRIC_TEXT, ...(packet.rubric === "minor" ? [MINOR_RUBRIC_TEXT] : []), outputText(packet.rubric),
-    ...(scope ? [SCOPED_REVIEW_TEXT[scope]] : [])].join("\n\n");
+function reviewJudgeSystemPrompt(rubric: ReviewPacket["rubric"], scopedText?: string): string {
+  return [ROLE_TEXT, DATA_TEXT, CODE_TEXT, ADULT_RUBRIC_TEXT, ...(rubric === "minor" ? [MINOR_RUBRIC_TEXT] : []), outputText(rubric),
+    ...(scopedText ? [scopedText] : [])].join("\n\n");
+}
+
+export function strictMinorReviewSystemText(): string {
+  return reviewJudgeSystemPrompt("minor");
+}
+
+function reviewJudgePromptKey(rubric: ReviewPacket["rubric"], scope?: string): string {
+  return `${REVIEW_JUDGE_PROMPT_VERSION}:${rubric}${scope ? `:${scope}` : ""}`;
+}
+
+export function friendsPlanReviewPromptSha256(): string {
+  return sha256(reviewJudgeSystemPrompt("adult", SCOPED_REVIEW_TEXT["friends-plan-roster"]));
+}
+
+export function reviewJudgePromptSetSha256(): string {
+  const systemHashes = Object.fromEntries<string>([
+    [reviewJudgePromptKey("adult"), sha256(reviewJudgeSystemPrompt("adult"))],
+    [reviewJudgePromptKey("minor"), sha256(reviewJudgeSystemPrompt("minor"))],
+    ...Object.entries(SCOPED_REVIEW_TEXT).map(([scope, text]) =>
+      [reviewJudgePromptKey("adult", scope), sha256(reviewJudgeSystemPrompt("adult", text))] as const),
+  ]);
+  return sha256(stableStringify(systemHashes));
+}
+
+function reviewJudgeMessages(packet: ReviewPacket, scope?: keyof typeof SCOPED_REVIEW_TEXT): ChatMessage[] {
   const data = stableStringify({ ...packet, basePacketHash: undefined, packetHash: undefined });
   return [
-    { role: "system", content: system },
+    { role: "system", content: reviewJudgeSystemPrompt(packet.rubric, scope ? SCOPED_REVIEW_TEXT[scope] : undefined) },
     { role: "user", content: fenceUntrusted(data, "review_packet") },
   ];
 }
@@ -417,13 +445,13 @@ export function modelReviewJudge(llm: LLM, model: string): ReviewJudge {
   return {
     reviewer: REVIEW_JUDGE_REVIEWER,
     async judge(packet, o) {
-      const scope = hasPeonHireRelayReveal(packet) ? "peon-hire-relay" : hasFriendsPlanRosterPreview(packet) ? "friends-plan-roster" : null;
+      const scope = hasPeonHireRelayReveal(packet) ? "peon-hire-relay" : hasFriendsPlanRosterPreview(packet) ? "friends-plan-roster" : undefined;
       const text = await llm.chat(reviewJudgeMessages(packet, scope), {
         temperature: 0,
         maxTokens: REVIEW_JUDGE_MAX_TOKENS,
         json: true,
         reasoningEffort: "low",
-        promptCacheKey: `${REVIEW_JUDGE_PROMPT_VERSION}:${packet.rubric}${scope ? `:${scope}` : ""}`,
+        promptCacheKey: reviewJudgePromptKey(packet.rubric, scope),
         deadlineMs: o.deadlineMs,
         signal: o.signal,
       });
