@@ -58,6 +58,7 @@ import { mcpProtocolMatrixProbe } from "./mcp-protocol.ts";
 import { photoScreenLiveProbe } from "./photo-screen.ts";
 import { checkTcpPort, configuredPostgresPort, localPostgresPort, validLocalPostgresPort } from "./preflight.ts";
 import { PROXY_ROTATION_TEST, PROXY_ROTATION_TEST_FILE } from "./proxy-rotation-receipt.ts";
+import { PUBLIC_PARKS_TESTS } from "./public-parks-receipt.ts";
 import { relayClefQualification } from "./relay-clef.ts";
 import { assertNotProductionMutation, redactText, selectStagedUpdateHandoffSite } from "./safety.ts";
 import {
@@ -2022,6 +2023,47 @@ const proxyRotationAcceptance: ProbeHandler = async ctx => {
   }
 };
 
+const publicParksAcceptance: ProbeHandler = async ctx => {
+  const port = localPostgresPort(ctx.env);
+  if (port === undefined || !await checkTcpPort("127.0.0.1", port)) {
+    return { status: "blocked", summary: "Use a running local test Postgres on a valid OBSERVATORY_PG_PORT other than 54329." };
+  }
+  const dir = mkdtempSync(join(tmpdir(), "network-live-public-parks-"));
+  try {
+    const reportPath = join(dir, "results.json");
+    const files = Object.entries(PUBLIC_PARKS_TESTS);
+    const titles = files.flatMap(([, tests]) => [...tests]);
+    const filter = `(?:${titles.map(title => title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})$`;
+    const proc = runSubprocess(process.execPath, [
+      "node_modules/vitest/vitest.mjs", "run", "--configLoader", "runner", "--no-cache", "--project", "integration", "--maxWorkers=1",
+      "--reporter=json", "--outputFile", reportPath, "--testNamePattern", filter, ...files.map(([file]) => file),
+    ], ctx.cwd, {
+      PATH: ctx.env.PATH, HOME: ctx.env.HOME, USER: ctx.env.USER, TMPDIR: ctx.env.TMPDIR,
+      OBSERVATORY_PG_PORT: String(port), OBSERVATORY_TEST_REQUIRE_RUNNING_PG: "1",
+      LIVE_TEST_EXISTING_POSTGRES_ONLY: "1", REQUIRE_PG: "1",
+    }, 600_000);
+    const reports = existsSync(reportPath) ? readVitestResults(readFileSync(reportPath, "utf8")).testResults : [];
+    const cwd = realpathSync(ctx.cwd);
+    const verifiedTests = files.flatMap(([file, tests]) => {
+      const assertions = reports.find(report => report.name === resolve(cwd, file))?.assertionResults;
+      return tests.filter(title => assertions?.some(test => test.title === title && test.status === "passed"));
+    });
+    const passed = proc.exitCode === 0 && verifiedTests.length === titles.length;
+    return {
+      status: passed ? "manual_pending" : "failed",
+      summary: passed
+        ? "The named local public catalog and signed solo concierge tests passed. Authorized staged evidence remains pending."
+        : `${verifiedTests.length}/${titles.length} named local public Parks tests passed (exit ${proc.exitCode}).`,
+      command: proc.commandLine,
+      exitCode: proc.exitCode,
+      needsScriptReview: !passed,
+      details: { verifiedTests },
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
 const observatoryCostAcceptance: ProbeHandler = async ctx => {
   const port = configuredPostgresPort(ctx.env);
   if (!validLocalPostgresPort(port)) {
@@ -2326,6 +2368,7 @@ export const PROBE_REGISTRY: Record<ProbeKey, ProbeHandler> = {
   staged_mcp_protocol_matrix: mcpProtocolMatrixProbe,
   chatgpt_connector_checklist: manualChecklistProbe,
   matchmaker_routing_acceptance: matchmakerRoutingAcceptance,
+  public_parks_acceptance: publicParksAcceptance,
   observatory_cost_acceptance: observatoryCostAcceptance,
   day_of_coordination_probe: dayOfCoordinationProbe,
   marketing_live_probe: marketingLiveProbe,

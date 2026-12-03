@@ -37,6 +37,7 @@ import { MARKETING_CACHE_CASE_ID, MARKETING_CACHE_TEST_NAME, OBSERVATORY_COST_CA
 import { hasMarketingBudgetChecks } from "./marketing-budget-receipt.ts";
 import { MARKETING_CACHE_REQUESTS } from "./marketing-cache-receipt.ts";
 import { PROXY_ROTATION_CASE_ID, PROXY_ROTATION_TEST, stagedProxyRotationReceipt } from "./proxy-rotation-receipt.ts";
+import { PUBLIC_PARKS_CASE_ID, PUBLIC_PARKS_TESTS, stagedPublicParksReceipt } from "./public-parks-receipt.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
 import { stagedMarketingQueuePressureReceipt } from "./staged-marketing-queue-pressure.ts";
 import { BACKEND_SHUTDOWN_CASE_ID, stagedBackendShutdownReceipt } from "./staged-backend-shutdown.ts";
@@ -120,7 +121,7 @@ export function saveState(statePath: string, state: StateFile, now: Date = new D
 
 export function caseLogRunId(caseId: string, runId: string): string | undefined {
   return caseId === MARKETING_PERSONA_CASE_ID || caseId === SIGNED_VENUE_CASE_ID || caseId === BACKEND_HEALTH_CASE_ID
-    || caseId === MATCHMAKER_ROUTING_CASE_ID || caseId === PROXY_ROTATION_CASE_ID
+    || caseId === MATCHMAKER_ROUTING_CASE_ID || caseId === PROXY_ROTATION_CASE_ID || caseId === PUBLIC_PARKS_CASE_ID
     || MARKETING_PLAYBOOK_INTAKE_TESTS.has(caseId) ? runId : undefined;
 }
 
@@ -296,6 +297,22 @@ function hasMatchmakerRoutingReceipt(checkpoint: CaseCheckpoint): boolean {
     return log?.id === MATCHMAKER_ROUTING_CASE_ID && log.phase === checkpoint.phase && log.probeKey === checkpoint.probeKey &&
       log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId && !log.telemetry &&
       log.details?.verifiedTest === MATCHMAKER_ROUTING_TEST;
+  } catch {
+    return false;
+  }
+}
+
+const publicParksTitles = Object.values(PUBLIC_PARKS_TESTS).flat();
+
+function hasPublicParksReceipt(checkpoint: CaseCheckpoint | undefined): boolean {
+  if (!checkpoint?.logFile || checkpoint.phase !== 2 || checkpoint.probeKey !== "public_parks_acceptance" || checkpoint.memoizedFromCaseId ||
+    (checkpoint.status !== "manual_pending" && checkpoint.status !== "manual_passed")) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    const tests = log?.details?.verifiedTests;
+    return log?.id === PUBLIC_PARKS_CASE_ID && log.phase === checkpoint.phase && log.probeKey === checkpoint.probeKey &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId && !log.telemetry &&
+      Array.isArray(tests) && tests.length === publicParksTitles.length && publicParksTitles.every((title, index) => tests[index] === title);
   } catch {
     return false;
   }
@@ -528,6 +545,14 @@ export function markManualCase(
   if (def.id === MATCHMAKER_ROUTING_CASE_ID && outcome === "pass") {
     throw new Error("LT-EXT-10 remains open for an authorized outcome source, durable serving cap enforcement and staged evidence.");
   }
+  if (def.id === PUBLIC_PARKS_CASE_ID && outcome === "pass") {
+    if (!hasPublicParksReceipt(state.cases[def.id])) {
+      throw new Error("Run the named local public Parks catalog and signed concierge checks before staged sign-off.");
+    }
+    const receipt = stagedPublicParksReceipt(manualNotes);
+    if (!receipt) throw new Error("Provide the case-specific redacted staged public Parks and signed concierge receipt.");
+    manualNotes = receipt;
+  }
   if (def.id === OBSERVATORY_COST_CASE_ID && outcome === "pass") {
     if (!hasObservatoryCostReceipt(state.cases[def.id])) {
       throw new Error(`${def.id} requires its named local cost-dashboard acceptance receipt before staging sign-off.`);
@@ -750,6 +775,13 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
       if (checkpoint.status === "manual_passed" && !stagedMarketingQueuePressureReceipt(checkpoint.manualNotes ?? "")) {
         return "manual_pending";
       }
+    }
+  }
+  if (checkpoint?.id === PUBLIC_PARKS_CASE_ID) {
+    if (checkpoint.status === "passed") return "pending";
+    if (checkpoint.status === "manual_pending" || checkpoint.status === "manual_passed") {
+      if (!hasPublicParksReceipt(checkpoint)) return "pending";
+      if (checkpoint.status === "manual_passed" && !stagedPublicParksReceipt(checkpoint.manualNotes ?? "")) return "manual_pending";
     }
   }
   if (checkpoint?.id === OBSERVATORY_COST_CASE_ID &&
@@ -1037,6 +1069,7 @@ export function selectRunnableCases(
       (def.id === MARKETING_LOCKDOWN_CASE_ID && effective === "manual_pending") ||
       (def.id === EXTERNAL_EVENT_REVIEW_CASE_ID && effective === "manual_pending") ||
       (def.id === BACKEND_HEALTH_CASE_ID && effective === "manual_pending") ||
+      (def.id === PUBLIC_PARKS_CASE_ID && effective === "manual_pending") ||
       (def.id === MATCHMAKER_ROUTING_CASE_ID && effective === "manual_pending") ||
       (MARKETING_PLAYBOOK_INTAKE_TESTS.has(def.id) && effective === "manual_pending") ||
       (def.id === MARKETING_QUEUE_PRESSURE_CASE_ID && effective === "manual_pending") ||

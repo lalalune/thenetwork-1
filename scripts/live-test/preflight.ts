@@ -3,6 +3,7 @@ import { BACKEND_HEALTH_CASE_ID } from "./backend-health-receipt.ts";
 import { isAbsolute } from "node:path";
 import { stagedCalendarTarget } from "./calendar.ts";
 import { ACCOUNT_ERASURE_CASE_ID, CORE_SHARED_LINE_CASE_ID, FRIENDS_SIGNED_PLAN_CASE, MATCHMAKER_ROUTING_CASE_ID, TEEN_POLICY_CASE_ID } from "./manifest.ts";
+import { PUBLIC_PARKS_CASE_ID } from "./public-parks-receipt.ts";
 import { SIGNED_VENUE_CASE_ID } from "./signed-venue-receipt.ts";
 import { parseMarketingPersonaPostgresPort } from "./marketing-personas-contract.ts";
 import { readMcpStagingSites } from "./mcp-protocol.ts";
@@ -119,7 +120,8 @@ export async function runPreflight(
       || c.id === ACCOUNT_ERASURE_CASE_ID
       || c.id === SIGNED_VENUE_CASE_ID
       || c.id === BACKEND_HEALTH_CASE_ID
-      || c.id === MATCHMAKER_ROUTING_CASE_ID);
+      || c.id === MATCHMAKER_ROUTING_CASE_ID
+      || c.id === PUBLIC_PARKS_CASE_ID);
   const localPostgresReachable = options.postgresReachableOverride ??
     (options.skipNetworkChecks || !needsLocalPostgres ? "skipped" :
       postgresPort !== undefined && await checkTcpPort("127.0.0.1", postgresPort));
@@ -225,7 +227,7 @@ export async function runPreflight(
     } else if (def.requiresPostgres) {
       const requiresLocalPostgres = def.id === FRIENDS_SIGNED_PLAN_CASE || def.id === TEEN_POLICY_CASE_ID
         || def.id === CORE_SHARED_LINE_CASE_ID || def.id === ACCOUNT_ERASURE_CASE_ID || def.id === SIGNED_VENUE_CASE_ID
-        || def.probeKey === "external_event_review_acceptance" || def.id === BACKEND_HEALTH_CASE_ID || def.id === MATCHMAKER_ROUTING_CASE_ID
+        || def.probeKey === "external_event_review_acceptance" || def.id === BACKEND_HEALTH_CASE_ID || def.id === MATCHMAKER_ROUTING_CASE_ID || def.id === PUBLIC_PARKS_CASE_ID
         || def.probeKey === "marketing_playbook_intake_acceptance" || def.probeKey === "marketing_queue_pressure_acceptance";
       let casePostgresReachable = requiresLocalPostgres ? localPostgresReachable : postgresReachable;
       if (requiresLocalPostgres && options.postgresReachableOverride === undefined && postgresPort === undefined) {
