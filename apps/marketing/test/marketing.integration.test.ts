@@ -3004,6 +3004,16 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
       expect((await api("POST", "/api/daemon/stop")).status).toBe(200);
 
       const spikeCampId = sseCamp.data.campaign.id;
+      const spikeAgent = await store.getAgentByPersona("sloane") ?? await store.upsertAgent({
+        personaId: "sloane",
+        displayName: "STOP spike fixture",
+        appId: "ntwrk",
+        provider: "chatgpt",
+        authMode: "cli",
+        sessionRef: "sub:chatgpt:stop-spike-fixture",
+        sessionHealthy: true,
+        dailyTurnCap: 20,
+      });
       const search = { campaignId: spikeCampId, city: "nyc", keywords: ["lockdown fixture"], forceDryRun: true };
       const enrich = {
         campaignId: spikeCampId, city: "nyc", firstName: "Terry", lastName: "Fixture",
@@ -3028,7 +3038,7 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
         });
         const message = await store.createOutreachMessage({
           campaignId: spikeCampId,
-          agentId: sloaneId,
+          agentId: spikeAgent.id,
           humanId: hum.id,
           channel: "email",
           tier: 1,
@@ -3051,7 +3061,7 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
           channel: "email", role: "applicant", city: "nyc", lowestAge: 25,
         });
         const draft = await store.createOutreachMessage({
-          campaignId: spikeCampId, agentId: sloaneId, humanId: pending.id, channel: "email",
+          campaignId: spikeCampId, agentId: spikeAgent.id, humanId: pending.id, channel: "email",
           tier: 1, bodySummary: "Unsent draft fixture", leakCheckPass: true, desiredStatus: "queued",
         });
         expect(draft.status).toBe("queued");
@@ -3087,7 +3097,7 @@ describe.skipIf(!pgAvailable)("@thenetwork/marketing Postgres + HTTP Pass-2 inte
       expect(manualTick.status).toBe(200);
       expect(manualTick.data).toMatchObject({ skipped: true, skipReason: "campaign_lockdown" });
       const outreach = await api<{ message: { status: string } }>("POST", "/api/outreach", {
-        campaignId: spikeCampId, agentId: sloaneId, humanId: contacted[3].humanId,
+        campaignId: spikeCampId, agentId: spikeAgent.id, humanId: contacted[3].humanId,
         channel: "email", tier: 1, subject: "Test follow-up", bodyText: "Thanks for the fixture meeting.",
       });
       expect(outreach.status).toBe(403);
