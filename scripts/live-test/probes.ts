@@ -33,6 +33,7 @@ import {
   FRIENDS_SIGNED_PLAN_TEST,
   FRIENDS_SIGNED_PLAN_TITLES,
   MARKETING_CACHE_TEST_NAME,
+  MARKETING_QUEUE_PRESSURE_TEST_NAME,
   OBSERVATORY_COST_TESTS,
   VENUE_AUDIT_TESTS,
 } from "./manifest.ts";
@@ -1662,6 +1663,44 @@ const readVitestResults = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.
   })),
 })));
 
+const marketingQueuePressureAcceptance: ProbeHandler = async ctx => {
+  const port = localPostgresPort(ctx.env);
+  if (port === undefined || !await checkTcpPort("127.0.0.1", port)) {
+    return { status: "blocked", summary: "Marketing queue pressure acceptance requires a running loopback test PostgreSQL." };
+  }
+  const file = "apps/marketing/test/marketing.integration.test.ts";
+  const dir = mkdtempSync(join(tmpdir(), "network-marketing-queue-pressure-"));
+  try {
+    const reportPath = join(dir, "results.json");
+    const title = MARKETING_QUEUE_PRESSURE_TEST_NAME;
+    const pattern = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$";
+    const proc = runSubprocess(process.execPath, [
+      "node_modules/vitest/vitest.mjs", "run", "--configLoader", "runner", "--no-cache",
+      "--project", "integration", "--maxWorkers=1", "--reporter=json", "--outputFile", reportPath,
+      "--testNamePattern", pattern, file,
+    ], ctx.cwd, {
+      PATH: ctx.env.PATH, HOME: ctx.env.HOME, USER: ctx.env.USER, TMPDIR: ctx.env.TMPDIR,
+      OBSERVATORY_PG_PORT: String(port), LIVE_TEST_EXISTING_POSTGRES_ONLY: "1", MARKETING_TEST_USE_EXISTING_PG: "1", REQUIRE_PG: "1",
+    }, 600_000);
+    const reports = proc.exitCode === 0 && existsSync(reportPath)
+      ? readVitestResults(readFileSync(reportPath, "utf8")).testResults : [];
+    const assertions = reports.find(report => report.name === resolve(realpathSync(ctx.cwd), file))?.assertionResults;
+    const passed = assertions?.some(assertion => assertion.title === title && assertion.status === "passed") ?? false;
+    return {
+      status: passed ? "manual_pending" : "failed",
+      summary: passed
+        ? "The named local queue pressure, hysteresis and intake checks passed. Staged acceptance is pending."
+        : `The required queue pressure test did not pass (exit ${proc.exitCode}). ${failureExcerpt(proc.stderr, proc.stdout)}`.trim(),
+      command: proc.commandLine,
+      exitCode: proc.exitCode,
+      needsScriptReview: !passed,
+      details: { verifiedTests: passed ? [title] : [], unverifiedTests: passed ? [] : [title] },
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
 const observatoryCostAcceptance: ProbeHandler = async ctx => {
   const port = configuredPostgresPort(ctx.env);
   if (!validLocalPostgresPort(port)) {
@@ -1899,6 +1938,7 @@ export const PROBE_REGISTRY: Record<ProbeKey, ProbeHandler> = {
   marketing_cache_acceptance: marketingCacheAcceptance,
   marketing_personas_live: marketingPersonasLiveProbe,
   marketing_budget_acceptance: marketingBudgetAcceptance,
+  marketing_queue_pressure_acceptance: marketingQueuePressureAcceptance,
   e2e_connector_probe: e2eConnectorProbe,
   security_suite_probe: securitySuiteProbe,
   venue_catalog_audit: venueCatalogAudit,

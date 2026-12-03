@@ -5,6 +5,8 @@ import {
   FRIENDS_SIGNED_PLAN_LIVE_RECEIPT,
   FRIENDS_SIGNED_PLAN_PROMPT,
   FRIENDS_SIGNED_PLAN_TITLES,
+  MARKETING_QUEUE_PRESSURE_CASE_ID,
+  MARKETING_QUEUE_PRESSURE_TEST_NAME,
 } from "./manifest.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,6 +17,7 @@ import { MARKETING_CACHE_CASE_ID, MARKETING_CACHE_TEST_NAME, OBSERVATORY_COST_CA
 import { hasMarketingBudgetChecks } from "./marketing-budget-receipt.ts";
 import { MARKETING_CACHE_REQUESTS } from "./marketing-cache-receipt.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
+import { stagedMarketingQueuePressureReceipt } from "./staged-marketing-queue-pressure.ts";
 import { isVerifiedStagedOpsMetricsReceipt } from "./staged-ops-metrics.ts";
 import type {
   CaseCheckpoint,
@@ -336,6 +339,18 @@ export function markManualCase(
     (!notes.trim() || !hasVerifiedMarketingBudgetReceipt(state.cases[def.id]))) {
     throw new Error("LT-MKT-06 requires the authenticated local receipt and notes for the staged cap and real OpenAI fallback.");
   }
+  if (def.id === MARKETING_QUEUE_PRESSURE_CASE_ID) {
+    if (outcome === "pass") {
+      if (!hasMarketingQueuePressureReceipt(state.cases[def.id])) {
+        throw new Error("LT-MKT-10 requires the named local queue pressure receipt.");
+      }
+      const receipt = stagedMarketingQueuePressureReceipt(manualNotes);
+      if (!receipt) throw new Error("LT-MKT-10 requires the redacted staged queue pressure receipt JSON from the checklist.");
+      manualNotes = receipt;
+    } else if (manualNotes) {
+      throw new Error("Record a failed LT-MKT-10 check without notes. Keep private evidence outside the checkpoint.");
+    }
+  }
   if (def.probeKey === "staged_ops_metrics" && outcome === "pass" &&
       (!notes.trim() || !hasStagedOpsMetricsReceipt(state.cases[def.id]))) {
     throw new Error("LT-DEPLOY-05 requires the verified metrics read receipt and collector evidence notes.");
@@ -421,6 +436,15 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
     (checkpoint.status === "passed" || (checkpoint.status === "manual_passed" &&
       (!checkpoint.manualNotes?.trim() || !hasVerifiedMarketingBudgetReceipt(checkpoint))))) {
     return "pending";
+  }
+  if (checkpoint?.id === MARKETING_QUEUE_PRESSURE_CASE_ID) {
+    if (checkpoint.status === "passed") return "pending";
+    if (checkpoint.status === "manual_pending" || checkpoint.status === "manual_passed") {
+      if (!hasMarketingQueuePressureReceipt(checkpoint)) return "pending";
+      if (checkpoint.status === "manual_passed" && !stagedMarketingQueuePressureReceipt(checkpoint.manualNotes ?? "")) {
+        return "manual_pending";
+      }
+    }
   }
   if (checkpoint?.id === OBSERVATORY_COST_CASE_ID &&
     (checkpoint.status === "passed" || (checkpoint.status === "manual_passed" &&
@@ -510,6 +534,23 @@ function hasVerifiedMarketingBudgetReceipt(checkpoint: CaseCheckpoint | undefine
     return log?.id === "LT-MKT-06" && log.probeKey === "marketing_budget_acceptance" &&
       log.status === "manual_pending" && log.exitCode === 0 && log.details?.loopbackProvidersOnly === true &&
       !log.memoizedFromCaseId && !log.telemetry && hasMarketingBudgetChecks(log.details.authenticatedChecks);
+  } catch {
+    return false;
+  }
+}
+
+function hasMarketingQueuePressureReceipt(checkpoint: CaseCheckpoint | undefined): boolean {
+  if (checkpoint?.probeKey !== "marketing_queue_pressure_acceptance" || !checkpoint.logFile ||
+      checkpoint.memoizedFromCaseId || (checkpoint.status !== "manual_pending" && checkpoint.status !== "manual_passed")) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    const verified = log?.details?.verifiedTests;
+    const unverified = log?.details?.unverifiedTests;
+    return log?.id === MARKETING_QUEUE_PRESSURE_CASE_ID && log.probeKey === checkpoint.probeKey &&
+      log.phase === 3 && log.status === "manual_pending" && log.exitCode === 0 &&
+      !log.memoizedFromCaseId && !log.telemetry &&
+      Array.isArray(verified) && verified.length === 1 && verified[0] === MARKETING_QUEUE_PRESSURE_TEST_NAME &&
+      Array.isArray(unverified) && unverified.length === 0;
   } catch {
     return false;
   }
@@ -612,6 +653,7 @@ export function selectRunnableCases(
       existing?.status === "manual_pending" && hasSignedMeetupFeedbackRun(existing);
     if (effective === "passed" || effective === "manual_passed" || hasSignedVenueBookingReceipt(existing) ||
       awaitingLiveMeetupEvidence ||
+      (def.id === MARKETING_QUEUE_PRESSURE_CASE_ID && effective === "manual_pending") ||
       (def.id === MARKETING_CACHE_CASE_ID && existing?.status === "manual_pending" && hasMarketingCacheReceipt(existing)) ||
       (existing?.status === "manual_pending" && hasVerifiedMarketingBudgetReceipt(existing)) ||
       (def.probeKey === "marketing_personas_live" && effective === "manual_pending")) {
