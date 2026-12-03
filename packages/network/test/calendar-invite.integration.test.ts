@@ -744,6 +744,16 @@ async function runCalendarScenario(
     const venue = PLAN_VENUES.find(candidate => candidate.id === "mccarren-park")!;
     await rt.unitOfWork(n => n.importState({ ...n.exportState(), members: bookedState.members,
       opps: [{ ...booked, meetingAt: originalAt, venue: venue.name, venueArea: venue.area }] }));
+    const existingInvite = await (await send(turn("calendar-invalid-clock-invite"))).json();
+    const existingLink = existingInvite.replies[0].split("\n")[1];
+    expect((await download(existingLink)).status).toBe(200);
+    const invalid = await send(turn("calendar-invalid-clock", "move it to Sunday 7:75"));
+    const originalBooking = (await rt.pg.load())!.opps.find(opp => opp.id === id)!;
+    expect(originalBooking).toMatchObject({ stage: "scheduled", meetingAt: originalAt });
+    expect(originalBooking.reschedule).toBeUndefined();
+    expect(await invalid.json()).toMatchObject({ replies: [expect.stringContaining("RESCHEDULE")] });
+    expect(delivered.some(message => message.text.includes("Reply RESCHEDULE YES"))).toBe(false);
+    expect((await download(existingLink)).status).toBe(200);
     const propose = turn("calendar-reschedule", `RESCHEDULE ${localBookingStart(originalAt)} TO ${localBookingStart(proposedAt)}`);
     const offered = await (await send(propose)).json();
     const code = /RESCHEDULE NO [a-p]{16}/.exec(offered.replies.join(" "))?.[0];

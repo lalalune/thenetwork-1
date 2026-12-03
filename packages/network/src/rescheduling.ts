@@ -384,6 +384,8 @@ export function parseNaturalReschedule(raw: string, opts: NaturalRescheduleOptio
   const dayMatch = DAY_REF_RX.exec(targetText);
   const origLocal = localParts(opts.originalAt, tz);
   const clock = parseClockHourMinute(targetText, origLocal.hour >= 16);
+  const numericClock = /\b(\d+):(\d+)/.exec(targetText);
+  if (numericClock && (!clock || Number(numericClock[1]) > 23 || !/^[0-5]\d$/.test(numericClock[2]!))) return { kind: "format" };
   if (!dayMatch && !clock) return strict ? { kind: "format" } : undefined;
 
   const nowLocal = localParts(opts.nowMs, tz);
