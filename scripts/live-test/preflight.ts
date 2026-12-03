@@ -105,6 +105,7 @@ export async function runPreflight(
       c.probeKey === "marketing_cache_acceptance"
       || c.probeKey === "marketing_budget_acceptance"
       || c.probeKey === "observatory_cost_acceptance"
+      || c.probeKey === "external_event_review_acceptance"
       || c.probeKey === "venue_catalog_audit"
       || c.probeKey === "day_of_coordination_probe"
       || c.id === FRIENDS_SIGNED_PLAN_CASE);
@@ -210,7 +211,7 @@ export async function runPreflight(
         ? "Set OBSERVATORY_PG_PORT to a valid local PostgreSQL port other than 54329."
         : "Use a reachable loopback test Postgres on OBSERVATORY_PG_PORT (default 54339).");
     } else if (def.requiresPostgres) {
-      const requiresLocalPostgres = def.id === FRIENDS_SIGNED_PLAN_CASE;
+      const requiresLocalPostgres = def.id === FRIENDS_SIGNED_PLAN_CASE || def.probeKey === "external_event_review_acceptance";
       let casePostgresReachable = requiresLocalPostgres ? localPostgresReachable : postgresReachable;
       if (requiresLocalPostgres && options.postgresReachableOverride === undefined && postgresPort === undefined) {
         casePostgresReachable = false;
