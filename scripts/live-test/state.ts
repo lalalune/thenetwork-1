@@ -14,6 +14,7 @@ import { LAUNCH_CITIES } from "../../packages/core/src/types.ts";
 import { MARKETING_CACHE_CASE_ID, MARKETING_CACHE_TEST_NAME, OBSERVATORY_COST_CASE_ID, OBSERVATORY_COST_TESTS, VENUE_AUDIT_TESTS } from "./manifest.ts";
 import { hasMarketingBudgetChecks } from "./marketing-budget-receipt.ts";
 import { MARKETING_CACHE_REQUESTS } from "./marketing-cache-receipt.ts";
+import { PUBLIC_PARKS_CASE_ID, PUBLIC_PARKS_TESTS, stagedPublicParksReceipt } from "./public-parks-receipt.ts";
 import { DEFAULT_BUDGET_USD, DEFAULT_MAX_REQUESTS, redactSensitive } from "./safety.ts";
 import { isVerifiedStagedOpsMetricsReceipt } from "./staged-ops-metrics.ts";
 import type {
@@ -90,6 +91,10 @@ export function loadState(
 export function saveState(statePath: string, state: StateFile, now: Date = new Date()): void {
   state.updatedAt = now.toISOString();
   atomicWriteFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+export function caseLogRunId(caseId: string, runId: string): string | undefined {
+  return caseId === MARKETING_PERSONA_CASE_ID || caseId === PUBLIC_PARKS_CASE_ID ? runId : undefined;
 }
 
 export function caseLogPath(logDir: string, caseId: string, runId?: string): string {
@@ -197,7 +202,7 @@ export function resetStateCases(
     const ids = Object.keys(state.cases);
     for (const id of ids) {
       if (logDir) {
-        const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+        const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
         if (existsSync(p)) rmSync(p, { force: true });
       }
     }
@@ -231,13 +236,29 @@ export function resetStateCases(
       resetIds.push(id);
     }
     if (logDir) {
-      const p = caseLogPath(logDir, id, id === MARKETING_PERSONA_CASE_ID ? state.runId : undefined);
+      const p = caseLogPath(logDir, id, caseLogRunId(id, state.runId));
       if (existsSync(p)) rmSync(p, { force: true });
     }
   }
 
   state.updatedAt = now.toISOString();
   return resetIds;
+}
+
+const publicParksTitles = Object.values(PUBLIC_PARKS_TESTS).flat();
+
+function hasPublicParksReceipt(checkpoint: CaseCheckpoint | undefined): boolean {
+  if (!checkpoint?.logFile || checkpoint.phase !== 2 || checkpoint.probeKey !== "public_parks_acceptance" || checkpoint.memoizedFromCaseId ||
+    (checkpoint.status !== "manual_pending" && checkpoint.status !== "manual_passed")) return false;
+  try {
+    const log = readCaseLog(checkpoint.logFile);
+    const tests = log?.details?.verifiedTests;
+    return log?.id === PUBLIC_PARKS_CASE_ID && log.phase === checkpoint.phase && log.probeKey === checkpoint.probeKey &&
+      log.status === "manual_pending" && log.exitCode === 0 && !log.memoizedFromCaseId && !log.telemetry &&
+      Array.isArray(tests) && tests.length === publicParksTitles.length && publicParksTitles.every((title, index) => tests[index] === title);
+  } catch {
+    return false;
+  }
 }
 
 const observatoryCostTitles = Object.values(OBSERVATORY_COST_TESTS).flat();
@@ -300,6 +321,14 @@ export function markManualCase(
   }
   if (def.probeKey === "photo_rating_checklist" && outcome === "pass" && !notes.trim()) {
     throw new Error("LT-CORE-08 requires evidence notes for the fitted photo-rating, provider, and Postgres checks.");
+  }
+  if (def.id === PUBLIC_PARKS_CASE_ID && outcome === "pass") {
+    if (!hasPublicParksReceipt(state.cases[def.id])) {
+      throw new Error("Run the named local public Parks catalog and signed concierge checks before staged sign-off.");
+    }
+    const receipt = stagedPublicParksReceipt(manualNotes);
+    if (!receipt) throw new Error("Provide the case-specific redacted staged public Parks and signed concierge receipt.");
+    manualNotes = receipt;
   }
   if (def.id === OBSERVATORY_COST_CASE_ID && outcome === "pass") {
     if (!hasObservatoryCostReceipt(state.cases[def.id])) {
@@ -421,6 +450,13 @@ export function effectiveCheckpointStatus(checkpoint: CaseCheckpoint | undefined
     (checkpoint.status === "passed" || (checkpoint.status === "manual_passed" &&
       (!checkpoint.manualNotes?.trim() || !hasVerifiedMarketingBudgetReceipt(checkpoint))))) {
     return "pending";
+  }
+  if (checkpoint?.id === PUBLIC_PARKS_CASE_ID) {
+    if (checkpoint.status === "passed") return "pending";
+    if (checkpoint.status === "manual_pending" || checkpoint.status === "manual_passed") {
+      if (!hasPublicParksReceipt(checkpoint)) return "pending";
+      if (checkpoint.status === "manual_passed" && !stagedPublicParksReceipt(checkpoint.manualNotes ?? "")) return "manual_pending";
+    }
   }
   if (checkpoint?.id === OBSERVATORY_COST_CASE_ID &&
     (checkpoint.status === "passed" || (checkpoint.status === "manual_passed" &&
@@ -612,6 +648,7 @@ export function selectRunnableCases(
       existing?.status === "manual_pending" && hasSignedMeetupFeedbackRun(existing);
     if (effective === "passed" || effective === "manual_passed" || hasSignedVenueBookingReceipt(existing) ||
       awaitingLiveMeetupEvidence ||
+      (def.id === PUBLIC_PARKS_CASE_ID && effective === "manual_pending") ||
       (def.id === MARKETING_CACHE_CASE_ID && existing?.status === "manual_pending" && hasMarketingCacheReceipt(existing)) ||
       (existing?.status === "manual_pending" && hasVerifiedMarketingBudgetReceipt(existing)) ||
       (def.probeKey === "marketing_personas_live" && effective === "manual_pending")) {
