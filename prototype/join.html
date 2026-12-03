@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>peon.biz/join &amp; Member One-Step Pages</title>
+  <title>peon.biz/join (peon.biz only) &amp; Cross-Brand Member One-Step Pages</title>
   <link rel="stylesheet" href="tokens.css" />
   <style>
     .page-shell {
@@ -1399,6 +1399,7 @@
         // Lanes bindings
         root.querySelector("[data-lanes-save]")?.addEventListener("click", () => {
           state.lanesSaved = "";
+          state.lanesSaved = "";
           state.lanesErr = "";
           state.lanesNotice = "";
           if (state.lanesSaveOutcome === "SavePartialBlocked") {
@@ -1416,6 +1417,50 @@
               : "Saved.";
           }
           render();
+        });
+        root.querySelectorAll("[data-lanes-age-inline]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.lanesAge = Number(btn.getAttribute("data-lanes-age-inline"));
+            state.lanesSaved = "";
+            state.lanesErr = "";
+            render();
+            dock.refresh();
+          });
+        });
+        root.querySelectorAll("[data-lanes-work-mode]").forEach((cb) => {
+          cb.addEventListener("change", () => {
+            const key = cb.getAttribute("data-lanes-work-mode");
+            state.lanesWorkModes[key] = cb.checked;
+            state.lanesSaved = "";
+            state.lanesErr = "";
+            render();
+          });
+        });
+        root.querySelector("[data-lanes-local-exchange]")?.addEventListener("change", (e) => {
+          state.lanesLocalExchange = e.target.checked;
+          state.lanesSaved = "";
+          state.lanesErr = "";
+          render();
+        });
+        root.querySelectorAll("[data-lanes-remove-tag]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const id = btn.getAttribute("data-lanes-remove-tag");
+            state.lanesSavedTags = state.lanesSavedTags.filter((x) => x !== id);
+            state.lanesSaved = "";
+            state.lanesErr = "";
+            render();
+          });
+        });
+        root.querySelectorAll("[data-lanes-add-tag]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const id = btn.getAttribute("data-lanes-add-tag");
+            if (id && !state.lanesSavedTags.includes(id)) {
+              state.lanesSavedTags = [...state.lanesSavedTags, id];
+            }
+            state.lanesSaved = "";
+            state.lanesErr = "";
+            render();
+          });
         });
 
         // Phone bindings

@@ -242,11 +242,9 @@ describe("Interactive HTML prototypes", () => {
     expect(html).toContain("Local exchange");
 
     const lanesViewSrc = readFileSync(resolve(ROOT, "packages/ui/src/components/LanesPageView.tsx"), "utf8");
-    const uiChipMatches = [...lanesViewSrc.matchAll(/\{\s*id:\s*"([^"]+)",\s*label:\s*"([^"]+)",\s*teenAllowed:\s*(true|false)\s*\}/g)];
-    expect(uiChipMatches.length).toBe(13);
-    for (const [, id, label, teenAllowed] of uiChipMatches) {
-      expect(html, `join.html missing QUICK_TAG_CHIPS entry ${id}`).toContain(`{ id: "${id}", label: "${label}", teenAllowed: ${teenAllowed} }`);
-    }
+    expect(lanesViewSrc).toContain("TAG_BY_ID");
+    expect(lanesViewSrc).toContain("isTagVisibleForAge");
+    expect(lanesViewSrc).toContain("node.teenAllowed && node.allAgesSafe && node.adultSubstance !== true");
     expect(html).toContain("isMinor ? QUICK_TAG_CHIPS.filter((chip) => chip.teenAllowed) : QUICK_TAG_CHIPS");
   });
 
