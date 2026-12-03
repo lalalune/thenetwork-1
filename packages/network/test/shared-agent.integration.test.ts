@@ -682,6 +682,9 @@ test("signed solo concierge offers current public listings without recruiting an
       ["years-old-attendance", "Attendees must be at least 21 years old to attend.", 21, false, false],
       ["years-of-age-admission", "Visitors must be at least 21 years of age to enter.", 21, false, false],
       ["currency-in-title", officialAge, undefined, true, true, "Park fitness walk — $21 plus booking fee"],
+      ["decimal-price-in-title", officialAge, undefined, true, true, "Park fitness walk — $21.50 plus booking fee"],
+      ["grouped-price-in-title", officialAge, undefined, true, true, "Park fitness walk — $1,250 plus booking fee"],
+      ["price-and-minimum-in-title", officialAge, undefined, false, false, "Park fitness walk — $20, ages 21 plus"],
       ["minimum-in-title", officialAge, undefined, false, false, "Park fitness walk — ages 21 plus"],
     ] as const) {
       clock.advance(MINUTE);
